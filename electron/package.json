@@ -1,0 +1,63 @@
+{
+  "name": "ad-smartpos",
+  "version": "1.0.0",
+  "description": "AD SmartPOS - Point of Sale System",
+  "main": "src/main.js",
+  "homepage": "./",
+  "author": "CodeWiz Solutions",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "lk.codewiz.adsmartpos",
+    "productName": "AD SmartPOS",
+    "copyright": "Copyright (C) 2024 AD SmartPOS",
+    "directories": {
+      "output": "../../dist-electron"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "AD-SmartPOS-${version}.${ext}"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../point-of-sales-system-frontend-v2/dist",
+        "to": "web",
+        "filter": ["**/*"]
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": false,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AD SmartPOS"
+    }
+  },
+  "dependencies": {
+    "electron-squirrel-startup": "^1.0.1"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  }
+}

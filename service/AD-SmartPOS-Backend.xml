@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WinSW 2.x Service Descriptor
+  AD SmartPOS Backend - Windows Service Configuration
+  Managed by: WinSW (Windows Service Wrapper)
+  Reference : https://github.com/winsw/winsw
+
+  This file is installed to:  %INSTALL_DIR%\service\AD-SmartPOS-Backend.xml
+  Service binary (winsw.exe): %INSTALL_DIR%\service\winsw.exe
+
+  To manage manually:
+    Install:    winsw.exe install
+    Start:      winsw.exe start
+    Stop:       winsw.exe stop
+    Uninstall:  winsw.exe uninstall
+    Status:     winsw.exe status
+-->
+<service>
+
+  <!-- ============================================================
+       Identity
+       ============================================================ -->
+  <id>AD-SmartPOS-Backend</id>
+  <name>AD SmartPOS Backend Service</name>
+  <description>AD SmartPOS Spring Boot Backend - Point of Sale API Server</description>
+
+  <!-- ============================================================
+       Environment: point JAVA_HOME at the bundled JRE
+       %BASE% expands to the directory containing this XML file,
+       which is %INSTALL_DIR%\service\ — so ..\jre is %INSTALL_DIR%\jre
+       ============================================================ -->
+  <env name="JAVA_HOME" value="%BASE%\..\jre"/>
+  <env name="ADPOS_DATA_DIR" value="C:\ProgramData\AD-SmartPOS"/>
+
+  <!-- ============================================================
+       Executable
+       ============================================================ -->
+  <executable>%BASE%\..\jre\bin\java.exe</executable>
+
+  <!-- ============================================================
+       JVM + Spring Boot arguments
+       Heap    : 256 MB initial / 512 MB maximum (suitable for POS terminals)
+       Config  : read from ProgramData (survives upgrades)
+       Logging : Spring file logging to ProgramData\Logs
+       ============================================================ -->
+  <arguments>
+    -Xmx512m
+    -Xms256m
+    -XX:+UseG1GC
+    -XX:MaxGCPauseMillis=200
+    -XX:+HeapDumpOnOutOfMemoryError
+    -XX:HeapDumpPath=C:\ProgramData\AD-SmartPOS\Logs\heapdump.hprof
+    -Dfile.encoding=UTF-8
+    -Duser.timezone=Asia/Colombo
+    -Dspring.config.location=file:C:/ProgramData/AD-SmartPOS/config/application.properties
+    -Dlogging.file.name=C:/ProgramData/AD-SmartPOS/Logs/backend.log
+    -Dlogging.file.max-size=10MB
+    -Dlogging.file.max-history=5
+    -Dlogging.file.total-size-cap=50MB
+    -jar "%BASE%\..\backend\pos.jar"
+  </arguments>
+
+  <!-- ============================================================
+       Working directory (for any relative paths in the JAR)
+       ============================================================ -->
+  <workingdirectory>%BASE%\..\backend</workingdirectory>
+
+  <!-- ============================================================
+       Logging (WinSW wrapper log, separate from Spring log)
+       mode: roll-by-size-time  — rotate daily and when size exceeded
+       ============================================================ -->
+  <logmode>rotate</logmode>
+  <logpath>C:\ProgramData\AD-SmartPOS\Logs</logpath>
+
+  <log mode="roll-by-size-time">
+    <!-- 10 MB = 10240 KB -->
+    <sizeThreshold>10240</sizeThreshold>
+    <!-- Daily rotation suffix format -->
+    <pattern>yyyyMMdd</pattern>
+    <!-- Roll at midnight -->
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <!-- Zip and remove logs older than 5 days -->
+    <zipOlderThanNumDays>5</zipOlderThanNumDays>
+    <zipDateFormat>yyyyMMdd</zipDateFormat>
+  </log>
+
+  <!-- ============================================================
+       Failure recovery:
+         1st failure  → restart after 10 s
+         2nd failure  → restart after 20 s
+         3rd+ failure → restart after 30 s
+       Reset failure counter after 1 hour of uptime
+       ============================================================ -->
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="20 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <!-- ============================================================
+       Startup / shutdown behaviour
+       ============================================================ -->
+  <!-- Start automatically with Windows -->
+  <startmode>Automatic</startmode>
+
+  <!-- Delay automatic start to let other services initialise first
+       (e.g. PostgreSQL must be ready before Spring Boot connects) -->
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <!-- Dependencies: service must not start until PostgreSQL is running -->
+  <depend>postgresql-x64-15</depend>
+
+  <!-- How long SCM waits for start/stop before giving up -->
+  <waithint>60 sec</waithint>
+
+  <!-- Interval between progress notifications to SCM during start/stop -->
+  <sleeptime>1 sec</sleeptime>
+
+  <!-- Kill child processes when the service is stopped -->
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+
+  <!-- ============================================================
+       Process priority (Normal is appropriate for a POS server)
+       ============================================================ -->
+  <priority>Normal</priority>
+
+  <!-- ============================================================
+       Pre-start hook: ensure config and log directories exist
+       (belt-and-braces check; the installer also creates them)
+       ============================================================ -->
+  <prestart>
+    <executable>powershell.exe</executable>
+    <arguments>-NonInteractive -Command "
+      $dirs = @(
+        'C:\ProgramData\AD-SmartPOS\config',
+        'C:\ProgramData\AD-SmartPOS\Logs',
+        'C:\ProgramData\AD-SmartPOS\data',
+        'C:\ProgramData\AD-SmartPOS\backups'
+      );
+      foreach ($d in $dirs) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null } }"
+    </arguments>
+  </prestart>
+
+</service>

@@ -1,0 +1,12 @@
+Place your app icon files here:
+- icon.ico  (Windows icon, multi-size: 16/32/48/64/128/256px)
+- icon.png  (512x512 PNG for reference)
+
+The icon.ico is referenced by:
+1. installer\inno\AD-SmartPOS-Setup.iss  → SetupIconFile
+2. installer\electron\package.json        → build.win.icon
+3. installer\electron\src\main.js         → tray icon
+
+You can create icon.ico from a PNG using:
+  - https://convertico.com/
+  - ImageMagick: convert icon.png -define icon:auto-resize=256,128,64,48,32,16 icon.ico

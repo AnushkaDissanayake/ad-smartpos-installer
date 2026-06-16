@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AD SmartPOS — Loading</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      user-select: none;
+      -webkit-app-region: drag;
+    }
+
+    body {
+      background: linear-gradient(145deg, #0a0f2e 0%, #0d1b4b 40%, #0f2460 70%, #112b72 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #e8edf8;
+      position: relative;
+    }
+
+    /* Subtle background grid */
+    body::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      pointer-events: none;
+    }
+
+    /* Glowing orb */
+    body::after {
+      content: '';
+      position: absolute;
+      width: 300px;
+      height: 300px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(56, 130, 246, 0.15) 0%, transparent 70%);
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      animation: pulse-orb 3s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    @keyframes pulse-orb {
+      0%, 100% { transform: translate(-50%, -50%) scale(1);   opacity: 0.6; }
+      50%       { transform: translate(-50%, -50%) scale(1.15); opacity: 1;   }
+    }
+
+    .container {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      padding: 0 40px;
+    }
+
+    /* Icon ring */
+    .logo-ring {
+      width: 80px;
+      height: 80px;
+      border-radius: 22px;
+      background: linear-gradient(135deg, #1e40af, #3b82f6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 20px;
+      box-shadow:
+        0 0 0 1px rgba(59, 130, 246, 0.3),
+        0 8px 32px rgba(59, 130, 246, 0.35),
+        0 2px 8px rgba(0,0,0,0.5);
+      animation: float 4s ease-in-out infinite;
+    }
+
+    @keyframes float {
+      0%, 100% { transform: translateY(0);   }
+      50%       { transform: translateY(-6px); }
+    }
+
+    .logo-ring svg {
+      width: 44px;
+      height: 44px;
+      fill: none;
+      stroke: #ffffff;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .app-name {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      text-shadow: 0 2px 20px rgba(59, 130, 246, 0.5);
+      margin-bottom: 6px;
+      line-height: 1;
+    }
+
+    .app-name span {
+      color: #60a5fa;
+    }
+
+    .subtitle {
+      font-size: 0.85rem;
+      font-weight: 400;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-bottom: 40px;
+    }
+
+    /* Progress track */
+    .progress-track {
+      width: 340px;
+      height: 4px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 14px;
+      position: relative;
+    }
+
+    #progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #1d4ed8, #60a5fa, #93c5fd);
+      border-radius: 999px;
+      transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+      position: relative;
+    }
+
+    /* Shimmer on progress bar */
+    #progress-bar::after {
+      content: '';
+      position: absolute;
+      top: 0; right: 0; bottom: 0;
+      width: 60px;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent);
+      animation: shimmer 1.5s ease-in-out infinite;
+    }
+
+    @keyframes shimmer {
+      0%   { transform: translateX(-60px); opacity: 0; }
+      30%  { opacity: 1; }
+      100% { transform: translateX(60px);  opacity: 0; }
+    }
+
+    /* Indeterminate shimmer when bar is at 0 */
+    .progress-track.indeterminate #progress-bar {
+      width: 30% !important;
+      animation: indeterminate 1.8s ease-in-out infinite;
+    }
+
+    @keyframes indeterminate {
+      0%   { transform: translateX(-150%); }
+      100% { transform: translateX(500%);  }
+    }
+
+    #status {
+      font-size: 0.78rem;
+      color: #7b92b5;
+      letter-spacing: 0.04em;
+      min-height: 1.2em;
+      text-align: center;
+      transition: opacity 0.3s;
+    }
+
+    .version {
+      position: absolute;
+      bottom: 16px;
+      right: 20px;
+      font-size: 0.65rem;
+      color: rgba(255,255,255,0.2);
+      letter-spacing: 0.06em;
+    }
+
+    /* Decorative dots */
+    .dots {
+      position: absolute;
+      top: 18px;
+      left: 20px;
+      display: flex;
+      gap: 6px;
+    }
+
+    .dots span {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.12);
+    }
+  </style>
+</head>
+<body>
+  <div class="dots">
+    <span></span><span></span><span></span>
+  </div>
+
+  <div class="container">
+    <div class="logo-ring">
+      <!-- Cash register / POS icon (inline SVG) -->
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2"  y="6"  width="20" height="14" rx="2"/>
+        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+        <line x1="6"  y1="10" x2="6.01"  y2="10"/>
+        <line x1="10" y1="10" x2="10.01" y2="10"/>
+        <line x1="14" y1="10" x2="14.01" y2="10"/>
+        <line x1="18" y1="10" x2="18.01" y2="10"/>
+        <line x1="6"  y1="14" x2="6.01"  y2="14"/>
+        <line x1="10" y1="14" x2="10.01" y2="14"/>
+        <line x1="14" y1="14" x2="18"    y2="14"/>
+      </svg>
+    </div>
+
+    <h1 class="app-name">AD <span>Smart</span>POS</h1>
+    <p class="subtitle">Point of Sale System</p>
+
+    <div class="progress-track indeterminate" id="progress-track">
+      <div id="progress-bar"></div>
+    </div>
+
+    <p id="status">Initializing…</p>
+  </div>
+
+  <div class="version" id="version-label">v1.0.0</div>
+
+  <script>
+    // Remove indeterminate class once progress starts moving
+    const bar = document.getElementById('progress-bar');
+    const track = document.getElementById('progress-track');
+
+    const observer = new MutationObserver(() => {
+      const w = parseFloat(bar.style.width) || 0;
+      if (w > 0) {
+        track.classList.remove('indeterminate');
+      } else {
+        track.classList.add('indeterminate');
+      }
+    });
+    observer.observe(bar, { attributes: true, attributeFilter: ['style'] });
+
+    // Attempt to read app version via electronAPI if available
+    if (window.electronAPI && window.electronAPI.getVersion) {
+      window.electronAPI.getVersion().then(v => {
+        document.getElementById('version-label').textContent = 'v' + v;
+      }).catch(() => {});
+    }
+
+    // Animate status text transitions
+    const statusEl = document.getElementById('status');
+    let _lastMsg = '';
+    const _origSetter = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'textContent').set;
+
+    // Main process updates via executeJavaScript; also support direct set
+    function updateStatus(msg) {
+      if (msg === _lastMsg) return;
+      _lastMsg = msg;
+      statusEl.style.opacity = '0';
+      setTimeout(() => {
+        statusEl.textContent = msg;
+        statusEl.style.opacity = '1';
+      }, 150);
+    }
+
+    // Expose for executeJavaScript calls from main
+    window._splashUpdateStatus = updateStatus;
+  </script>
+</body>
+</html>

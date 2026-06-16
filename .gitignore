@@ -1,0 +1,28 @@
+# Build output
+build/output/
+dist/
+dist-electron/
+
+# Downloaded resources (too large for git)
+resources/postgresql-installer/
+resources/winsw/
+resources/jre/
+resources/liberica-jre-21.zip
+
+# Electron node_modules
+electron/node_modules/
+
+# Generated credentials (never commit)
+**/installer-credentials.json
+**/db-credentials.json
+**/credentials-report.html
+**/credentials-report.txt
+**/app-config.json
+**/installer-state.json
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

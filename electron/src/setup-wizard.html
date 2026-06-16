@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AD SmartPOS — Setup</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: #f0f4f9;
+      color: #1e293b;
+    }
+
+    /* ── Layout ─────────────────────────────────────────────────────────── */
+    .wrapper {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* ── Header ──────────────────────────────────────────────────────────── */
+    .header {
+      background: linear-gradient(135deg, #1e3a8a, #1d4ed8);
+      color: #fff;
+      padding: 24px 32px 20px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.18);
+    }
+
+    .header-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: rgba(255,255,255,0.15);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .header-icon svg {
+      width: 26px;
+      height: 26px;
+      fill: none;
+      stroke: #fff;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .header-text h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .header-text p {
+      font-size: 0.78rem;
+      opacity: 0.75;
+      margin-top: 2px;
+    }
+
+    /* ── Step indicator ──────────────────────────────────────────────────── */
+    .steps-bar {
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 0 32px;
+      display: flex;
+      align-items: stretch;
+    }
+
+    .step {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 8px 14px;
+      position: relative;
+      font-size: 0.72rem;
+      color: #94a3b8;
+      gap: 6px;
+      transition: color 0.3s;
+    }
+
+    .step + .step::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 1px;
+      height: 40%;
+      background: #e2e8f0;
+    }
+
+    .step-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 2px solid #cbd5e1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: #fff;
+      transition: all 0.35s;
+    }
+
+    .step.active .step-circle {
+      border-color: #2563eb;
+      color: #2563eb;
+      background: #eff6ff;
+    }
+
+    .step.active {
+      color: #2563eb;
+      font-weight: 600;
+    }
+
+    .step.done .step-circle {
+      border-color: #16a34a;
+      background: #16a34a;
+      color: #fff;
+    }
+
+    .step.done {
+      color: #16a34a;
+    }
+
+    .step.error .step-circle {
+      border-color: #dc2626;
+      background: #dc2626;
+      color: #fff;
+    }
+
+    .step.error {
+      color: #dc2626;
+    }
+
+    .step-label {
+      text-align: center;
+      line-height: 1.3;
+    }
+
+    /* ── Main content area ───────────────────────────────────────────────── */
+    .content {
+      flex: 1;
+      padding: 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    /* ── Check items ─────────────────────────────────────────────────────── */
+    .checks-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .check-item {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+
+    .check-item.success {
+      border-color: #86efac;
+      background: #f0fdf4;
+    }
+
+    .check-item.failure {
+      border-color: #fca5a5;
+      background: #fff5f5;
+    }
+
+    .check-item.running {
+      border-color: #93c5fd;
+      background: #eff6ff;
+    }
+
+    .check-icon {
+      font-size: 1.2rem;
+      width: 24px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .check-body {
+      flex: 1;
+    }
+
+    .check-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #1e293b;
+    }
+
+    .check-desc {
+      font-size: 0.72rem;
+      color: #64748b;
+      margin-top: 2px;
+    }
+
+    /* ── Spinner ──────────────────────────────────────────────────────────── */
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .spinner {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      border: 2px solid rgba(37, 99, 235, 0.25);
+      border-top-color: #2563eb;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      vertical-align: middle;
+    }
+
+    /* ── Status banner ─────────────────────────────────────────────────────── */
+    .status-banner {
+      border-radius: 10px;
+      padding: 14px 18px;
+      font-size: 0.82rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      display: none;
+    }
+
+    .status-banner.show { display: flex; }
+
+    .status-banner.info    { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+    .status-banner.success { background: #f0fdf4; border: 1px solid #86efac; color: #166534; }
+    .status-banner.error   { background: #fff5f5; border: 1px solid #fca5a5; color: #991b1b; }
+
+    .status-icon { font-size: 1rem; flex-shrink: 0; margin-top: 1px; }
+    .status-text { line-height: 1.5; }
+
+    /* ── Footer / action bar ─────────────────────────────────────────────── */
+    .footer {
+      background: #fff;
+      border-top: 1px solid #e2e8f0;
+      padding: 16px 32px;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .btn {
+      padding: 10px 22px;
+      border-radius: 8px;
+      border: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s;
+      outline: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+
+    .btn-primary {
+      background: #2563eb;
+      color: #fff;
+      box-shadow: 0 1px 6px rgba(37, 99, 235, 0.35);
+    }
+
+    .btn-primary:not(:disabled):hover {
+      background: #1d4ed8;
+      box-shadow: 0 3px 12px rgba(37, 99, 235, 0.45);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: #f1f5f9;
+      color: #475569;
+      border: 1px solid #e2e8f0;
+    }
+
+    .btn-secondary:not(:disabled):hover {
+      background: #e2e8f0;
+    }
+
+    /* ── Retry counter ───────────────────────────────────────────────────── */
+    .retry-hint {
+      font-size: 0.7rem;
+      color: #94a3b8;
+      text-align: center;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+<div class="wrapper">
+
+  <!-- Header -->
+  <header class="header">
+    <div class="header-icon">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2"  y="6"  width="20" height="14" rx="2"/>
+        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+        <line x1="6"  y1="10" x2="6.01"  y2="10"/>
+        <line x1="10" y1="10" x2="10.01" y2="10"/>
+        <line x1="14" y1="10" x2="14.01" y2="10"/>
+        <line x1="18" y1="10" x2="18.01" y2="10"/>
+        <line x1="6"  y1="14" x2="6.01"  y2="14"/>
+        <line x1="10" y1="14" x2="10.01" y2="14"/>
+        <line x1="14" y1="14" x2="18"    y2="14"/>
+      </svg>
+    </div>
+    <div class="header-text">
+      <h1>AD SmartPOS</h1>
+      <p>System Setup &amp; Initialization</p>
+    </div>
+  </header>
+
+  <!-- Step indicator -->
+  <nav class="steps-bar" id="steps-bar" aria-label="Setup steps">
+    <div class="step active" id="step-1" role="listitem">
+      <div class="step-circle" id="step-1-circle">1</div>
+      <span class="step-label">Checking<br>System</span>
+    </div>
+    <div class="step" id="step-2" role="listitem">
+      <div class="step-circle" id="step-2-circle">2</div>
+      <span class="step-label">Starting<br>Services</span>
+    </div>
+    <div class="step" id="step-3" role="listitem">
+      <div class="step-circle" id="step-3-circle">3</div>
+      <span class="step-label">Ready</span>
+    </div>
+  </nav>
+
+  <!-- Content -->
+  <main class="content" id="content">
+    <div class="checks-list" id="checks-list"></div>
+
+    <!-- Status banner -->
+    <div class="status-banner" id="status-banner">
+      <span class="status-icon" id="status-icon"></span>
+      <span class="status-text" id="status-text"></span>
+    </div>
+
+    <p class="retry-hint" id="retry-hint"></p>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <button class="btn btn-secondary" id="btn-logs" onclick="openLogs()" style="display:none">
+      📋 View Logs
+    </button>
+    <button class="btn btn-secondary" id="btn-retry" onclick="runChecks()" style="display:none">
+      🔄 Retry
+    </button>
+    <button class="btn btn-primary" id="btn-launch" onclick="launchPOS()" disabled>
+      ▶ Launch POS
+    </button>
+  </footer>
+
+</div>
+
+<script>
+  // ── State ────────────────────────────────────────────────────────────────
+  const BACKEND_PORT = 27182;
+  const HEALTH_URLS = [
+    `http://localhost:${BACKEND_PORT}/api/v1/health`,
+    `http://localhost:${BACKEND_PORT}/actuator/health`,
+    `http://localhost:${BACKEND_PORT}/health`,
+  ];
+  const MAX_HEALTH_RETRIES = 30;
+  const HEALTH_INTERVAL_MS = 2000;
+
+  let currentStep = 1;
+  let allPassed = false;
+
+  // ── DOM helpers ──────────────────────────────────────────────────────────
+  const $ = id => document.getElementById(id);
+
+  function setStep(n, state /* 'active' | 'done' | 'error' */) {
+    const el = $(`step-${n}`);
+    const circle = $(`step-${n}-circle`);
+    el.className = `step ${state}`;
+    if (state === 'done')  circle.textContent = '✓';
+    else if (state === 'error') circle.textContent = '✗';
+    else circle.textContent = String(n);
+  }
+
+  function showBanner(type, icon, text) {
+    const b = $('status-banner');
+    $('status-icon').textContent = icon;
+    $('status-text').textContent = text;
+    b.className = `status-banner show ${type}`;
+  }
+
+  function hideBanner() {
+    $('status-banner').className = 'status-banner';
+  }
+
+  function setRetryHint(text) {
+    $('retry-hint').textContent = text;
+  }
+
+  // ── Check item factory ───────────────────────────────────────────────────
+  const checkEls = {};
+
+  function addCheck(id, title, desc) {
+    const item = document.createElement('div');
+    item.className = 'check-item';
+    item.id = `chk-${id}`;
+    item.innerHTML = `
+      <span class="check-icon" id="chk-icon-${id}">⏳</span>
+      <div class="check-body">
+        <div class="check-title">${title}</div>
+        <div class="check-desc" id="chk-desc-${id}">${desc}</div>
+      </div>`;
+    $('checks-list').appendChild(item);
+    checkEls[id] = item;
+  }
+
+  function updateCheck(id, status /* 'running' | 'success' | 'failure' | 'pending' */, desc) {
+    const item = $(`chk-${id}`);
+    const icon = $(`chk-icon-${id}`);
+    const descEl = $(`chk-desc-${id}`);
+    if (!item) return;
+    item.className = `check-item ${status}`;
+    const icons = { running: '<span class="spinner"></span>', success: '✓', failure: '✗', pending: '⏳' };
+    icon.innerHTML = icons[status] || '⏳';
+    if (desc !== undefined) descEl.textContent = desc;
+  }
+
+  // ── Health check (fetch-based) ───────────────────────────────────────────
+  async function checkHealth(url) {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(tid);
+      return res.ok || res.status < 400;
+    } catch (_) {
+      clearTimeout(tid);
+      return false;
+    }
+  }
+
+  async function waitForBackend(onProgress) {
+    for (let attempt = 1; attempt <= MAX_HEALTH_RETRIES; attempt++) {
+      onProgress(attempt, MAX_HEALTH_RETRIES);
+      for (const url of HEALTH_URLS) {
+        if (await checkHealth(url)) return true;
+      }
+      if (attempt < MAX_HEALTH_RETRIES) {
+        await new Promise(r => setTimeout(r, HEALTH_INTERVAL_MS));
+      }
+    }
+    return false;
+  }
+
+  // ── Step 1: System checks ─────────────────────────────────────────────────
+  async function runStep1() {
+    setStep(1, 'active');
+
+    // Check 1 — Electron / app environment
+    updateCheck('electron', 'running', 'Verifying application environment…');
+    await delay(300);
+    if (typeof window.electronAPI !== 'undefined') {
+      updateCheck('electron', 'success', 'Electron runtime detected successfully.');
+    } else {
+      updateCheck('electron', 'failure', 'electronAPI not available — preload may be missing.');
+      return false;
+    }
+
+    // Check 2 — Config file
+    updateCheck('config', 'running', 'Reading configuration file…');
+    await delay(300);
+    let config = {};
+    try {
+      config = await window.electronAPI.getConfig();
+      updateCheck('config', 'success', 'Configuration loaded from ProgramData.');
+    } catch (err) {
+      updateCheck('config', 'failure', `Could not read config: ${err.message}`);
+      return false;
+    }
+
+    // Check 3 — Network interface
+    updateCheck('network', 'running', 'Detecting local network interface…');
+    await delay(200);
+    try {
+      const ip = await window.electronAPI.getLocalIP();
+      updateCheck('network', 'success', `Local IP detected: ${ip}`);
+    } catch (_) {
+      updateCheck('network', 'failure', 'Could not determine local IP address.');
+      return false;
+    }
+
+    setStep(1, 'done');
+    return true;
+  }
+
+  // ── Step 2: Start / wait for services ─────────────────────────────────────
+  async function runStep2() {
+    setStep(2, 'active');
+    updateCheck('backend', 'running', `Connecting to backend on port ${BACKEND_PORT}…`);
+
+    const healthy = await waitForBackend((attempt, max) => {
+      const secs = ((max - attempt) * (HEALTH_INTERVAL_MS / 1000)).toFixed(0);
+      updateCheck('backend', 'running',
+        `Waiting for backend… (attempt ${attempt}/${max}, ~${secs}s remaining)`);
+      setRetryHint(`Retrying every ${HEALTH_INTERVAL_MS / 1000}s — ${attempt} of ${max} attempts`);
+    });
+
+    setRetryHint('');
+
+    if (!healthy) {
+      updateCheck('backend', 'failure',
+        `Backend did not respond after ${MAX_HEALTH_RETRIES} attempts. Is the service running?`);
+      setStep(2, 'error');
+      return false;
+    }
+
+    updateCheck('backend', 'success', 'Backend is running and responding to health checks.');
+    setStep(2, 'done');
+    return true;
+  }
+
+  // ── Step 3: Ready ──────────────────────────────────────────────────────────
+  function runStep3() {
+    setStep(3, 'done');
+    showBanner('success', '✓',
+      'All systems are operational. Click "Launch POS" to open the application.');
+    $('btn-launch').disabled = false;
+    $('btn-launch').focus();
+    allPassed = true;
+
+    // Notify main process setup is complete
+    try {
+      window.electronAPI.completeSetup({ setupComplete: true });
+    } catch (_) {}
+  }
+
+  // ── Main orchestrator ────────────────────────────────────────────────────
+  async function runChecks() {
+    // Reset UI
+    $('checks-list').innerHTML = '';
+    hideBanner();
+    setRetryHint('');
+    $('btn-launch').disabled = true;
+    $('btn-retry').style.display = 'none';
+    $('btn-logs').style.display = 'none';
+    allPassed = false;
+
+    // Reset steps
+    [1, 2, 3].forEach(n => {
+      const el = $(`step-${n}`);
+      el.className = 'step' + (n === 1 ? ' active' : '');
+      $(`step-${n}-circle`).textContent = String(n);
+    });
+
+    // Build check items
+    addCheck('electron', 'Application Environment', 'Pending…');
+    addCheck('config',   'Configuration File',      'Pending…');
+    addCheck('network',  'Network Interface',        'Pending…');
+    addCheck('backend',  'Backend Service',          'Pending…');
+
+    // Run checks
+    const step1ok = await runStep1();
+    if (!step1ok) {
+      setStep(1, 'error');
+      showBanner('error', '✗',
+        'System check failed. Please ensure the application is installed correctly.');
+      $('btn-retry').style.display = '';
+      $('btn-logs').style.display = '';
+      try { window.electronAPI.reportSetupError('Step 1 system checks failed'); } catch (_) {}
+      return;
+    }
+
+    const step2ok = await runStep2();
+    if (!step2ok) {
+      showBanner('error', '✗',
+        'Backend service could not be reached. Check that the AD SmartPOS service is running.');
+      $('btn-retry').style.display = '';
+      $('btn-logs').style.display = '';
+      try { window.electronAPI.reportSetupError('Backend health check failed'); } catch (_) {}
+      return;
+    }
+
+    runStep3();
+  }
+
+  // ── Actions ──────────────────────────────────────────────────────────────
+  async function openLogs() {
+    try {
+      await window.electronAPI.openLogs();
+    } catch (err) {
+      showBanner('error', '✗', `Could not open logs: ${err.message}`);
+    }
+  }
+
+  function launchPOS() {
+    if (!allPassed) return;
+    // Main process listens for setup-complete and proceeds
+    try {
+      window.electronAPI.completeSetup({ setupComplete: true });
+    } catch (_) {}
+    // Disable button to prevent double-click
+    $('btn-launch').disabled = true;
+    $('btn-launch').textContent = '⏳ Launching…';
+  }
+
+  // ── Utility ───────────────────────────────────────────────────────────────
+  function delay(ms) {
+    return new Promise(r => setTimeout(r, ms));
+  }
+
+  // ── Boot ──────────────────────────────────────────────────────────────────
+  document.addEventListener('DOMContentLoaded', () => {
+    runChecks();
+  });
+</script>
+</body>
+</html>
