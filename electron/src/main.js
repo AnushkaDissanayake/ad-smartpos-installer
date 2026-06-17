@@ -33,8 +33,8 @@ const APP_NAME = 'AD SmartPOS';
 const CONFIG_PATH = 'C:\\ProgramData\\AD-SmartPOS\\config\\app-config.json';
 const LOG_DIR = 'C:\\ProgramData\\AD-SmartPOS\\logs';
 const LOG_FILE = path.join(LOG_DIR, 'electron.log');
-const HEALTH_CHECK_INTERVAL_MS = 2000;
-const HEALTH_CHECK_MAX_RETRIES = 60;
+const HEALTH_CHECK_INTERVAL_MS = 3000;
+const HEALTH_CHECK_MAX_RETRIES = 40;
 const DEFAULT_BACKEND_PORT = 27182;
 const DEFAULT_WIN_WIDTH = 1366;
 const DEFAULT_WIN_HEIGHT = 768;
@@ -276,6 +276,8 @@ function createMainWindow(config) {
     },
   });
 
+  mainWindow.maximize();
+
   mainWindow.setMenuBarVisibility(false);
 
   if (IS_DEV) {
@@ -283,9 +285,14 @@ function createMainWindow(config) {
     mainWindow.loadURL('http://localhost:5500');
     mainWindow.webContents.openDevTools();
   } else {
-    const webRoot = path.join(process.resourcesPath, 'web', 'index.html');
-    logger.info(`Loading frontend from: ${webRoot}`);
-    mainWindow.loadFile(webRoot);
+    // Load from the backend HTTP server so React Router works correctly.
+    // file:// protocol breaks client-side routing (routes return 404).
+    // Spring Boot serves the static React app at http://localhost:27182/
+    const config = readConfig();
+    const port = config?.backendPort || DEFAULT_BACKEND_PORT;
+    const appUrl = `http://localhost:${port}`;
+    logger.info(`Loading frontend from: ${appUrl}`);
+    mainWindow.loadURL(appUrl);
   }
 
   mainWindow.once('ready-to-show', () => {
@@ -299,20 +306,28 @@ function createMainWindow(config) {
     mainWindow.on(evt, () => saveWindowState(mainWindow));
   });
 
-  mainWindow.on('close', (e) => {
-    if (tray) {
-      e.preventDefault();
-      mainWindow.hide();
-    }
+  mainWindow.on('close', () => {
+    // Close button quits Electron. Backend service runs independently as a
+    // Windows service so closing the UI does not affect POS availability for LAN users.
+    if (tray) { tray.destroy(); tray = null; }
+    app.quit();
   });
 
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  // Intercept navigation away from the local file
+  // Allow navigation within localhost (React Router routes).
+  // Block navigation to external sites.
   mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (!IS_DEV && !url.startsWith('file://')) {
+    try {
+      const parsed = new URL(url);
+      const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      const isFile = url.startsWith('file://');
+      if (!IS_DEV && !isLocalhost && !isFile) {
+        e.preventDefault();
+        logger.warn(`Blocked navigation to: ${url}`);
+      }
+    } catch (_) {
       e.preventDefault();
-      logger.warn(`Blocked navigation to: ${url}`);
     }
   });
 
@@ -563,6 +578,65 @@ function registerProtocol() {
 }
 
 // ---------------------------------------------------------------------------
+// Backend monitor -- runs after startup, restarts service if it goes down
+// ---------------------------------------------------------------------------
+let backendMonitorTimer = null;
+let backendWasDown = false;
+
+function startBackendMonitor(backendBase) {
+  const INTERVAL_MS = 10000; // check every 10 seconds
+
+  backendMonitorTimer = setInterval(async () => {
+    const isUp = await checkHealth(`${backendBase}/api/v1/health`).then(() => true).catch(() => false);
+
+    if (!isUp && !backendWasDown) {
+      backendWasDown = true;
+      logger.warn('Backend went down -- attempting service restart...');
+
+      // Show reconnecting overlay in the main window
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.executeJavaScript(`
+          (function() {
+            if (document.getElementById('__adpos_reconnect')) return;
+            var el = document.createElement('div');
+            el.id = '__adpos_reconnect';
+            el.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(15,23,42,0.92);z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#f8fafc;font-family:Segoe UI,sans-serif;';
+            el.innerHTML = '<div style="font-size:18px;font-weight:600;margin-bottom:12px;">Backend service restarting...</div><div style="font-size:14px;color:#94a3b8;">Please wait while AD SmartPOS reconnects.</div>';
+            document.body.appendChild(el);
+          })();
+        `).catch(() => {});
+      }
+
+      // Try to start the Windows service
+      const { exec } = require('child_process');
+      exec('sc.exe start AD-SmartPOS-Backend', (err) => {
+        if (err) logger.warn(`sc.exe start failed: ${err.message}`);
+        else logger.info('Service start command sent.');
+      });
+    }
+
+    if (isUp && backendWasDown) {
+      backendWasDown = false;
+      logger.info('Backend recovered -- reloading window.');
+
+      // Remove reconnecting overlay and reload
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const config = readConfig();
+        const port = config?.backendPort || DEFAULT_BACKEND_PORT;
+        mainWindow.loadURL(`http://localhost:${port}`);
+      }
+    }
+  }, INTERVAL_MS);
+}
+
+function stopBackendMonitor() {
+  if (backendMonitorTimer) {
+    clearInterval(backendMonitorTimer);
+    backendMonitorTimer = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Auto-launch (simple registry approach via app.setLoginItemSettings)
 // ---------------------------------------------------------------------------
 function applyAutoLaunch(enabled) {
@@ -598,12 +672,22 @@ async function startMainFlow() {
 
   logger.info(`Waiting for backend at ${backendBase}`);
 
+  // Try to start the Windows service automatically so the user never has to
+  const { exec } = require('child_process');
+  exec('sc.exe start AD-SmartPOS-Backend', (err) => {
+    if (err) logger.info(`sc.exe start: ${err.message} (may already be running)`);
+    else logger.info('Service start command sent.');
+  });
+
   const healthy = await waitForBackend(backendBase, (attempt, max) => {
     const pct = Math.round((attempt / max) * 90);
-    updateSplashStatus(
-      `Starting backend services… (${attempt}/${max})`,
-      pct
-    );
+    const elapsed = Math.round((attempt * HEALTH_CHECK_INTERVAL_MS) / 1000);
+    const msg = attempt <= 3
+      ? 'Starting backend service…'
+      : attempt <= 10
+        ? 'Waiting for backend to start…'
+        : `Backend is taking longer than usual… (${elapsed}s)`;
+    updateSplashStatus(msg, pct);
   });
 
   if (!healthy) {
@@ -611,11 +695,16 @@ async function startMainFlow() {
     const choice = dialog.showMessageBoxSync({
       type: 'error',
       title: 'Backend Not Available',
-      message: 'The AD SmartPOS backend service could not be reached.\n\nWould you like to view the logs or quit?',
-      buttons: ['View Logs', 'Quit'],
+      message: 'The AD SmartPOS backend service could not be reached.\n\nThis can happen if the service failed to start. Try restarting.',
+      buttons: ['Retry', 'View Logs', 'Quit'],
       defaultId: 0,
     });
-    if (choice === 0) shell.openPath(LOG_DIR);
+    if (choice === 0) {
+      // Retry -- restart the whole flow
+      startMainFlow();
+      return;
+    }
+    if (choice === 1) shell.openPath(LOG_DIR);
     app.quit();
     return;
   }
@@ -623,6 +712,9 @@ async function startMainFlow() {
   updateSplashStatus('Loading application…', 95);
   createTray();
   createMainWindow(config);
+
+  // Start monitoring backend health -- auto-restart service if it goes down
+  startBackendMonitor(backendBase);
 }
 
 // ---------------------------------------------------------------------------
@@ -667,8 +759,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  // On macOS keep running; on Windows/Linux quit only if tray is gone
-  if (process.platform !== 'darwin' && !tray) {
+  if (process.platform !== 'darwin') {
     app.quit();
   }
 });
@@ -684,6 +775,7 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   logger.info('Application quitting');
+  stopBackendMonitor();
   if (mainWindow && !mainWindow.isDestroyed()) {
     saveWindowState(mainWindow);
   }

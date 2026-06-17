@@ -265,7 +265,8 @@ try {
     }
 
     if ($PSCmdlet.ShouldProcess($configFile, "Overwrite application.properties")) {
-        Set-Content -Path $configFile -Value $properties -Encoding UTF8 -NoNewline:$false
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($configFile, $properties, $utf8NoBom)
 
         # Restrict ACL: SYSTEM (Full), Administrators (Full), others: no access
         $acl = Get-Acl -Path $configFile

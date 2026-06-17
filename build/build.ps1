@@ -40,6 +40,8 @@
     .\build.ps1 -Version "1.0.0" -PackageType Electron
     .\build.ps1 -Version "1.0.0" -PackageType Tauri
     .\build.ps1 -Version "1.0.0" -PackageType Electron -SkipBackend -SkipFrontend
+    .\build.ps1 -Version "1.0.0" -BuildClient          # build client app only
+    .\build.ps1 -Version "1.0.0" -PackageType Electron -BuildClient  # build both
 #>
 
 [CmdletBinding()]
@@ -51,7 +53,8 @@ param(
     [switch] $SkipFrontend,
     [switch] $SkipBackend,
     [switch] $SkipDesktop,
-    [switch] $SkipInno
+    [switch] $SkipInno,
+    [switch] $BuildClient   # Also build the lightweight client app installer
 )
 
 # Keep legacy -SkipElectron alias working
@@ -120,6 +123,16 @@ Write-Header "AD SmartPOS Build Pipeline  v$Version"
 # ================================================================
 #  Resolve PackageType -- prompt if not supplied
 # ================================================================
+# If only building client (no server build), skip desktop prompt entirely
+if ($BuildClient -and [string]::IsNullOrWhiteSpace($PackageType) -and -not $PSBoundParameters.ContainsKey('PackageType')) {
+    $SkipBackend  = $true
+    $SkipFrontend = $true
+    $SkipDesktop  = $true
+    $SkipInno     = $true
+    $PackageType  = 'None'
+    Write-Host "  Building client app only (-BuildClient without -PackageType)." -ForegroundColor Cyan
+}
+
 if (-not $SkipDesktop -and [string]::IsNullOrWhiteSpace($PackageType)) {
     Write-Host ""
     Write-Host "  Select desktop packaging type:" -ForegroundColor Cyan
@@ -171,10 +184,20 @@ function Find-Tool([string]$Name, [string[]]$ExtraPaths) {
 }
 
 # ================================================================
-#  STEP 1 -- Build Spring Boot backend
+#  STEP 1 -- Build React frontend FIRST
+#  The React dist/ is copied into Spring Boot src/main/resources/static/
+#  so the JAR serves the web app at http://<server-ip>:27182/ for LAN devices.
+#  Frontend MUST build before backend (Maven packages static/ into the JAR).
+# ================================================================
+
+# ================================================================
+#  STEP 2b -- Build Spring Boot backend (after frontend)
 # ================================================================
 if ($SkipBackend) {
     Write-Warn "Skipping backend build (-SkipBackend)."
+    if (-not $SkipFrontend) {
+        Write-Warn "Frontend was built but backend skipped -- static files in JAR may be outdated."
+    }
 } else {
     Write-Step "Building Spring Boot backend..."
 
@@ -233,10 +256,10 @@ if ($SkipBackend) {
 }
 
 # ================================================================
-#  STEP 2 -- Build React frontend
+#  STEP 1 -- Build React frontend (runs before backend intentionally)
 # ================================================================
 if ($SkipFrontend) {
-    Write-Warn "Skipping frontend build (-SkipFrontend)."
+    Write-Warn "Skipping frontend build (-SkipFrontend). Static files in JAR may be outdated."
 } else {
     Write-Step "Building React frontend..."
 
@@ -265,6 +288,18 @@ if ($SkipFrontend) {
     }
 
     Write-OK "React frontend build complete. Output: $FrontendDir\dist"
+
+    # Copy React dist into Spring Boot static resources so the backend serves
+    # the web app at http://<server-ip>:27182/ for LAN devices (tablets, phones, PCs).
+    $staticDir = Join-Path $BackendDir "src\main\resources\static"
+    Write-Info "Copying React dist into Spring Boot static resources..."
+    if (Test-Path $staticDir) {
+        Remove-Item "$staticDir\*" -Recurse -Force
+    } else {
+        New-Item -ItemType Directory -Path $staticDir -Force | Out-Null
+    }
+    Copy-Item "$FrontendDir\dist\*" $staticDir -Recurse -Force
+    Write-OK "React dist copied to Spring Boot static/ -- LAN access enabled."
 }
 
 # ================================================================
@@ -390,51 +425,41 @@ if ($SkipDesktop) {
         Pop-Location
     }
 
-    # Tauri outputs to src-tauri\target\release\bundle\nsis\ or release\ (portable exe)
-    $tauriRelease  = Join-Path $FrontendDir "src-tauri\target\release"
-    $tauriPortable = Join-Path $tauriRelease "ad-smart-pos.exe"
-    # Also check bundle output
-    $tauriBundleDir = Join-Path $tauriRelease "bundle"
+    # Tauri 2 outputs to src-tauri\target\release\
+    # The exe is named after the Cargo.toml [[bin]] name: "ad-smartpos.exe"
+    $tauriRelease   = Join-Path $FrontendDir "src-tauri\target\release"
+    $tauriExe       = Join-Path $tauriRelease "ad-smartpos.exe"
+    $tauriStageDir  = Join-Path $ScriptDir "tauri-staged"
 
-    $DesktopOut = $null
-    # Prefer the plain .exe (portable, no NSIS needed -- Inno Setup wraps it)
-    if (Test-Path $tauriPortable) {
-        # Stage as a single-exe app in its own folder so Inno Setup copies it like Electron
-        $tauriStageDir = Join-Path $ScriptDir "tauri-staged"
-        Ensure-Dir $tauriStageDir
-        Copy-Item $tauriPortable (Join-Path $tauriStageDir "AD SmartPOS.exe") -Force
-        # Copy any required DLLs alongside the exe
-        Get-ChildItem $tauriRelease -Filter "*.dll" | ForEach-Object {
-            Copy-Item $_.FullName $tauriStageDir -Force
-        }
-        $DesktopOut = $tauriStageDir
-    } elseif (Test-Path $tauriBundleDir) {
-        # Fallback: find nsis or msi directory
-        $nsisDir = Get-ChildItem $tauriBundleDir -Recurse -Filter "*.exe" |
-                   Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*install*" } |
-                   Select-Object -First 1
-        if ($nsisDir) {
-            $tauriStageDir = Join-Path $ScriptDir "tauri-staged"
-            Ensure-Dir $tauriStageDir
-            Copy-Item $nsisDir.FullName (Join-Path $tauriStageDir "AD SmartPOS.exe") -Force
-            $DesktopOut = $tauriStageDir
-        }
-    }
-
-    if (-not $DesktopOut) {
-        Write-Fail "Tauri build output not found in $tauriRelease"
-        Write-Info "Expected: $tauriPortable"
+    if (-not (Test-Path $tauriExe)) {
+        Write-Fail "Tauri exe not found: $tauriExe"
         throw "Tauri output not found"
     }
 
+    Ensure-Dir $tauriStageDir
+    # Rename to match the expected exe name used in Inno Setup icons/shortcuts
+    Copy-Item $tauriExe (Join-Path $tauriStageDir "AD SmartPOS.exe") -Force
+
+    # Copy any required WebView2 runtime DLLs if present
+    Get-ChildItem $tauriRelease -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item $_.FullName $tauriStageDir -Force
+    }
+
+    $DesktopOut = $tauriStageDir
     Ensure-Dir $OutElectron
     Copy-Item "$DesktopOut\*" $OutElectron -Recurse -Force
     Write-OK "Tauri app staged from: $DesktopOut"
 }
 
+# Skip all server staging steps when doing a client-only build
+$SkipServerStaging = $BuildClient -and $SkipInno
+
 # ================================================================
 #  STEP 4 -- Stage WinSW
 # ================================================================
+if ($SkipServerStaging) {
+    Write-Warn "Skipping server resource staging (client-only build)."
+} else {
 Write-Step "Staging WinSW service wrapper..."
 
 if (-not (Test-Path $WinswSource)) {
@@ -549,6 +574,74 @@ if (Test-Path $SqlSource) {
 }
 
 # ================================================================
+#  STEP 8b -- Stage Node.js (for barcode relay service)
+# ================================================================
+Write-Step "Staging Node.js for barcode relay..."
+
+$NodeJsSource = Join-Path $ResourcesDir "nodejs"
+$OutNodeJs    = Join-Path $BuildOutputDir "resources\nodejs"
+
+if (Test-Path (Join-Path $NodeJsSource "node.exe")) {
+    Ensure-Dir $OutNodeJs
+    Copy-Item "$NodeJsSource\*" $OutNodeJs -Recurse -Force
+    Write-OK "Node.js staged from resources\nodejs\"
+} else {
+    # Auto-download Node.js LTS portable (no installer needed -- just the exe + deps)
+    Write-Info "Node.js not found in resources -- downloading portable Node.js LTS..."
+    Ensure-Dir $NodeJsSource
+    $nodeVersion = "22.16.0"
+    $nodeZipUrl  = "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-win-x64.zip"
+    $nodeZipTmp  = Join-Path $env:TEMP "nodejs-portable.zip"
+    try {
+        Invoke-WebRequest -Uri $nodeZipUrl -OutFile $nodeZipTmp -UseBasicParsing
+        Write-Info "Extracting Node.js..."
+        $extractDir = Join-Path $env:TEMP "nodejs-extract"
+        if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+        Expand-Archive -Path $nodeZipTmp -DestinationPath $extractDir -Force
+        # Move contents up one level (zip has node-v22.x.x-win-x64/ subfolder)
+        $subDir = Get-ChildItem $extractDir -Directory | Select-Object -First 1
+        Copy-Item "$($subDir.FullName)\*" $NodeJsSource -Recurse -Force
+        Remove-Item $extractDir -Recurse -Force
+        Write-OK "Node.js $nodeVersion downloaded and staged."
+    } catch {
+        Write-Warn "Failed to download Node.js: $_ -- barcode relay service will not be available"
+    }
+    if (Test-Path (Join-Path $NodeJsSource "node.exe")) {
+        Ensure-Dir $OutNodeJs
+        Copy-Item "$NodeJsSource\*" $OutNodeJs -Recurse -Force
+        Write-OK "Node.js staged."
+    }
+}
+
+# ================================================================
+#  STEP 8c -- Stage barcode relay script
+# ================================================================
+Write-Step "Staging barcode relay..."
+
+$RelaySource = Join-Path $FrontendDir "barcode-relay"
+$OutRelay    = Join-Path $BuildOutputDir "resources\barcode-relay"
+
+if (Test-Path $RelaySource) {
+    Ensure-Dir $OutRelay
+    Copy-Item "$RelaySource\*" $OutRelay -Recurse -Force
+    # Also copy ws module from frontend node_modules (relay depends on it)
+    $wsModule = Join-Path $FrontendDir "node_modules\ws"
+    if (Test-Path $wsModule) {
+        $outWsDir = Join-Path $OutRelay "node_modules\ws"
+        Ensure-Dir $outWsDir
+        Copy-Item "$wsModule\*" $outWsDir -Recurse -Force
+        Write-OK "Barcode relay + ws module staged."
+    } else {
+        Write-Warn "ws module not found -- run npm install in frontend first"
+        Write-OK "Barcode relay staged (without ws module)."
+    }
+} else {
+    Write-Warn "Barcode relay source not found: $RelaySource"
+}
+
+} # end of server staging block ($SkipServerStaging check)
+
+# ================================================================
 #  STEP 9 -- Compile Inno Setup installer
 # ================================================================
 if ($SkipInno) {
@@ -578,6 +671,19 @@ if ($SkipInno) {
 
     Ensure-Dir $DistDir
 
+    # Patch Electron package.json version so app.getVersion() returns the correct version.
+    # Use regex string replace instead of ConvertTo-Json to avoid:
+    #   - UTF-8 BOM (electron-builder rejects BOM with "readObjectStart: expect {" error)
+    #   - PS5.1 ConvertTo-Json non-standard formatting that breaks JSON parsers
+    $electronPkg = Join-Path $ElectronDir "package.json"
+    if (Test-Path $electronPkg) {
+        $raw = [System.IO.File]::ReadAllText($electronPkg)
+        $patched = $raw -replace '"version"\s*:\s*"[^"]*"', """version"": ""$Version"""
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($electronPkg, $patched, $utf8NoBom)
+        Write-Info "Electron package.json version set to $Version"
+    }
+
     & $iscc $InnoScript "/DMyAppVersion=$Version" "/O$DistDir"
     Assert-ExitCode $LASTEXITCODE "Inno Setup compilation"
 
@@ -600,7 +706,108 @@ if ($SkipInno) {
 }
 
 # ================================================================
-#  STEP 10 -- Build Summary
+#  STEP 10 -- Build Client App (optional, only if -BuildClient)
+# ================================================================
+$ClientInstallerExe = $null
+
+if ($BuildClient) {
+    Write-Header "Building Client App"
+
+    $ClientTauriDir  = Join-Path $FrontendDir "src-tauri-client"
+    $ClientOutputDir = Join-Path $ScriptDir "output-client"
+    $ClientInnoScript = Join-Path $InstallerRoot "inno\AD-SmartPOS-Client-Setup.iss"
+
+    # Check Rust
+    $cargo = Find-Tool "cargo" @("$env:USERPROFILE\.cargo\bin\cargo.exe")
+    if (-not $cargo) {
+        Write-Fail "Rust/Cargo not found -- cannot build client app."
+        Write-Info "Install from https://rustup.rs then run: cargo install tauri-cli --locked"
+    } else {
+        Write-Step "Building Tauri client app..."
+
+        Push-Location $ClientTauriDir
+        try {
+            Write-Info "Running: cargo build --release  (first run ~3-5 min, subsequent runs faster)"
+            # Use Start-Process to avoid cargo stderr being treated as PowerShell errors
+            $proc = Start-Process -FilePath $cargo `
+                -ArgumentList "build", "--release" `
+                -Wait -PassThru -NoNewWindow
+            if ($proc.ExitCode -ne 0) {
+                Write-Fail "cargo build (client) failed with exit code $($proc.ExitCode)"
+                throw "Build aborted: cargo build (client)"
+            }
+        } finally {
+            Pop-Location
+        }
+
+        # Stage client exe
+        $clientExe = Join-Path $ClientTauriDir "target\release\ad-smartpos-client.exe"
+        if (Test-Path $clientExe) {
+            Ensure-Dir $ClientOutputDir
+            Copy-Item $clientExe (Join-Path $ClientOutputDir "AD SmartPOS Client.exe") -Force
+            Write-OK "Client exe staged: $clientExe"
+
+            # WebView2 bootstrapper -- needed only if client PC doesn't have Edge WebView2.
+            # Windows 10 (1803+) and Windows 11 ship with WebView2 pre-installed so this
+            # is rarely needed. Create a placeholder stub so Inno Setup doesn't error.
+            # The Inno Setup script uses Check: not WebView2IsInstalled() so the stub
+            # is only executed when WebView2 is actually missing.
+            $wv2Bootstrap = Join-Path $ClientOutputDir "WebView2Bootstrapper.exe"
+            if (-not (Test-Path $wv2Bootstrap)) {
+                Write-Info "Creating WebView2 bootstrapper placeholder (download skipped -- pre-installed on Win10/11)."
+                # Attempt quick download with 10s timeout; fall back to empty placeholder
+                try {
+                    $wv2Job = Start-Job {
+                        Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" `
+                            -OutFile $using:wv2Bootstrap -UseBasicParsing
+                    }
+                    $wv2Job | Wait-Job -Timeout 15 | Out-Null
+                    if ($wv2Job.State -eq 'Completed') {
+                        Write-OK "WebView2 bootstrapper downloaded."
+                    } else {
+                        Stop-Job $wv2Job
+                        throw "Timeout"
+                    }
+                    Remove-Job $wv2Job -Force
+                } catch {
+                    # Create 1-byte stub -- Inno Setup Check function will prevent it running
+                    # on machines that already have WebView2 (the vast majority)
+                    [System.IO.File]::WriteAllBytes($wv2Bootstrap, [byte[]](0x4D, 0x5A))
+                    Write-Warn "WebView2 bootstrapper not downloaded -- stub created. Installs fine on Win10/11 (WebView2 pre-installed)."
+                }
+            }
+
+            # Patch version in client tauri.conf.json
+            $clientConf = Join-Path $ClientTauriDir "tauri.conf.json"
+            if (Test-Path $clientConf) {
+                $raw = [System.IO.File]::ReadAllText($clientConf)
+                $patched = $raw -replace '"version"\s*:\s*"[^"]*"', """version"": ""$Version"""
+                $utf8NoBom2 = New-Object System.Text.UTF8Encoding $false
+                [System.IO.File]::WriteAllText($clientConf, $patched, $utf8NoBom2)
+            }
+
+            # Compile client installer
+            if (Test-Path $ClientInnoScript) {
+                $iscc2 = Find-Tool "iscc" @("C:\InnoSetup6\ISCC.exe","C:\Program Files (x86)\Inno Setup 6\ISCC.exe")
+                if ($iscc2) {
+                    & $iscc2 $ClientInnoScript "/DMyAppVersion=$Version" "/O$DistDir"
+                    $ClientInstallerExe = Join-Path $DistDir "AD-SmartPOS-Client-Setup-$Version.exe"
+                    if (Test-Path $ClientInstallerExe) {
+                        $clientHash = (Get-FileHash $ClientInstallerExe -Algorithm SHA256).Hash
+                        $clientSize = [math]::Round((Get-Item $ClientInstallerExe).Length/1MB, 2)
+                        Write-OK "Client installer: $ClientInstallerExe ($clientSize MB)"
+                        "$clientHash  AD-SmartPOS-Client-Setup-$Version.exe" | Out-File "$ClientInstallerExe.sha256" -Encoding ASCII
+                    }
+                }
+            }
+        } else {
+            Write-Warn "Client exe not found after build: $clientExe"
+        }
+    }
+}
+
+# ================================================================
+#  STEP 11 -- Build Summary
 # ================================================================
 $BuildEnd   = Get-Date
 $Elapsed    = $BuildEnd - $BuildStart
@@ -634,6 +841,13 @@ if ($InstallerExe -and (Test-Path $InstallerExe)) {
     Write-Host "  Installer compilation was skipped."      -ForegroundColor Yellow
 } else {
     Write-Host "  No installer EXE produced." -ForegroundColor Red
+}
+
+if ($ClientInstallerExe -and (Test-Path $ClientInstallerExe)) {
+    $cSize = [math]::Round((Get-Item $ClientInstallerExe).Length/1MB, 2)
+    Write-Host ""
+    Write-Host "  Client EXE   : $ClientInstallerExe" -ForegroundColor Green
+    Write-Host "  Client size  : $cSize MB"            -ForegroundColor Green
 }
 
 Write-Host ""

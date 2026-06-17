@@ -1,6 +1,6 @@
 {
   "name": "ad-smartpos",
-  "version": "1.0.0",
+  "version": "1.2.5",
   "description": "AD SmartPOS - Point of Sale System",
   "main": "src/main.js",
   "homepage": "./",
@@ -34,13 +34,6 @@
       "assets/**/*",
       "node_modules/**/*",
       "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "../../point-of-sales-system-frontend-v2/dist",
-        "to": "web",
-        "filter": ["**/*"]
-      }
     ],
     "nsis": {
       "oneClick": false,

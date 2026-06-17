@@ -6,7 +6,9 @@
 ; ============================================================
 
 #define MyAppName        "AD SmartPOS"
-#define MyAppVersion     "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher   "CodeWiz Solutions"
 #define MyAppURL         "https://adsmartpos.com"
 #define MyAppSupportURL  "https://adsmartpos.com/support"
@@ -123,6 +125,10 @@ Source: "{#BuildOutput}\jre\*";                         DestDir: "{app}\jre";   
 Source: "{#BuildOutput}\service\winsw.exe";             DestDir: "{app}\service";                   Components: backend; Flags: ignoreversion
 Source: "..\service\AD-SmartPOS-Backend.xml";           DestDir: "{app}\service";                   Components: backend; Flags: ignoreversion
 
+; ---- Barcode Relay ------------------------------------------
+Source: "{#BuildOutput}\resources\nodejs\*";            DestDir: "{app}\nodejs";                    Components: main;    Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BuildOutput}\resources\barcode-relay\*";     DestDir: "{app}\barcode-relay";             Components: main;    Flags: ignoreversion recursesubdirs createallsubdirs
+
 ; ---- PostgreSQL Installer -----------------------------------
 Source: "{#BuildOutput}\resources\postgresql-15-installer.exe"; DestDir: "{app}\resources";         Components: postgresql; Flags: ignoreversion deleteafterinstall
 
@@ -186,8 +192,10 @@ Filename: "{app}\{#MyAppExeName}"; \
 
 ; ============================================================
 [UninstallRun]
+; -Silent suppresses Read-Host prompts that hang in a hidden window.
+; -KeepData preserves database and config -- user data is never deleted by uninstaller.
 Filename: "powershell.exe"; \
-  Parameters: "-ExecutionPolicy Bypass -NonInteractive -File ""{app}\scripts\uninstall.ps1"" -InstallDir ""{app}"" -DataDir ""{commonappdata}\AD-SmartPOS"""; \
+  Parameters: "-ExecutionPolicy Bypass -NonInteractive -File ""{app}\scripts\uninstall.ps1"" -InstallDir ""{app}"" -DataDir ""{commonappdata}\AD-SmartPOS"" -Silent -KeepData -KeepDatabase"; \
   RunOnceId: "UninstallCleanup"; \
   Flags: runhidden waituntilterminated
 
@@ -214,6 +222,7 @@ const
   MIN_WIN_VER   = 10;
   BACKEND_PORT  = 27182;
   TOTAL_STEPS   = 5;
+  UPGRADE_STEPS = 2;   { upgrade only runs configure-system + upgrade-service }
 
 var
   PageSysCheck      : TWizardPage;
@@ -223,6 +232,7 @@ var
   InstallTypeFull   : Boolean;
   LocalIPAddress    : String;
   SysCheckPassed    : Boolean;
+  IsUpgrade         : Boolean;   { true when existing install detected }
 
 { ----------------------------------------------------------------
   Show a step on the animated progress page.
@@ -393,12 +403,47 @@ begin
 end;
 
 { ----------------------------------------------------------------
+  Detect whether this is an upgrade of an existing installation.
+  Requires BOTH the config file AND the actual JAR to exist.
+  If the user uninstalled and deleted Program Files manually,
+  the leftover ProgramData config should not trigger upgrade mode.
+  ---------------------------------------------------------------- }
+function DetectExistingInstall(): Boolean;
+var
+  ConfigFile : String;
+  JarFile    : String;
+  SvcKey     : String;
+  SvcExists  : Boolean;
+begin
+  ConfigFile := ExpandConstant('{commonappdata}\AD-SmartPOS\config\app-config.json');
+  JarFile    := ExpandConstant('{autopf}\AD-SmartPOS\backend\pos.jar');
+  SvcKey     := 'SYSTEM\CurrentControlSet\Services\AD-SmartPOS-Backend';
+
+  { Check if Windows service still registered }
+  SvcExists := RegKeyExists(HKEY_LOCAL_MACHINE, SvcKey);
+
+  { Upgrade only if config AND (jar exists OR service registered) }
+  Result := FileExists(ConfigFile) and (FileExists(JarFile) or SvcExists);
+end;
+
+{ ----------------------------------------------------------------
   InitializeWizard
   ---------------------------------------------------------------- }
 procedure InitializeWizard();
 begin
   LocalIPAddress := GetLocalIP();
+  IsUpgrade      := DetectExistingInstall();
   CreateCustomPages();
+
+  if IsUpgrade then
+  begin
+    { Inform the user this is an upgrade -- skip DB/PostgreSQL steps }
+    WizardForm.WelcomeLabel2.Caption :=
+      'AD SmartPOS is already installed on this computer.' + #13#10 + #13#10 +
+      'This will upgrade the application to a newer version.' + #13#10 + #13#10 +
+      'Your database, credentials, and all data will be preserved.' + #13#10 +
+      'PostgreSQL will NOT be reinstalled.';
+  end;
 end;
 
 { ----------------------------------------------------------------
@@ -422,7 +467,10 @@ begin
 end;
 
 { ----------------------------------------------------------------
-  CurStepChanged -- run the 5 post-install steps with live progress.
+  CurStepChanged -- branches on IsUpgrade:
+    Fresh install  → all 5 steps (PostgreSQL, DB, credentials, service)
+    Upgrade        → 2 steps only (update config + restart service with new JAR)
+  Also stops the service BEFORE file copy (ssInstall) so pos.jar is not locked.
   ---------------------------------------------------------------- }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -430,10 +478,83 @@ var
   DataDir : String;
   Ret     : Integer;
 begin
+  { ── BEFORE file copy: stop the service so pos.jar is not locked ── }
+  if CurStep = ssInstall then
+  begin
+    if IsUpgrade then
+    begin
+      { Stop Electron app first }
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM "AD SmartPOS.exe"',
+           '', SW_HIDE, ewWaitUntilTerminated, Ret);
+      { Stop the backend service }
+      Exec(ExpandConstant('{sys}\sc.exe'), 'stop AD-SmartPOS-Backend',
+           '', SW_HIDE, ewWaitUntilTerminated, Ret);
+      { Stop the barcode relay service }
+      Exec(ExpandConstant('{sys}\sc.exe'), 'stop AD-SmartPOS-Relay',
+           '', SW_HIDE, ewWaitUntilTerminated, Ret);
+      { Wait for services to fully stop }
+      Sleep(5000);
+    end;
+    Exit;
+  end;
+
   if CurStep <> ssPostInstall then Exit;
 
   AppDir  := ExpandConstant('{app}');
   DataDir := ExpandConstant('{commonappdata}\AD-SmartPOS');
+
+  { ============================================================
+    UPGRADE PATH -- existing install detected
+    Only update firewall/config and restart service with new JAR.
+    PostgreSQL, database, and credentials are untouched.
+    ============================================================ }
+  if IsUpgrade then
+  begin
+    ProgressPage.SetText('Upgrading AD SmartPOS', 'Updating application files...');
+    ProgressPage.Show;
+
+    { ── Upgrade Step 1: Update system config (firewall, app-config) }
+    ProgressPage.SetProgress(25, 100);
+    ProgressPage.SetText('Step 1 of 2:  Updating system configuration',
+                         'Refreshing firewall rules and configuration...');
+    Ret := RunPS(AppDir + '\scripts\configure-system.ps1',
+                 '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
+    if Ret <> 0 then
+      MsgBox('Warning: configure-system returned error ' + IntToStr(Ret) +
+             '. Continuing upgrade.', mbInformation, MB_OK);
+
+    { ── Upgrade Step 2: Reinstall services (backend + barcode relay) }
+    ProgressPage.SetProgress(60, 100);
+    ProgressPage.SetText('Step 2 of 2:  Restarting services',
+                         'Stopping service, loading new version, starting...');
+    Ret := RunPS(AppDir + '\scripts\upgrade-service.ps1',
+                 '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
+    if Ret <> 0 then begin
+      ProgressPage.Hide;
+      MsgBox('Upgrade step failed (upgrade-service). The new files are installed but ' +
+             'the service may need a manual restart.' + #13#10 +
+             'Check logs at ' + DataDir + '\Logs\install.log', mbError, MB_OK);
+      Exit;
+    end;
+
+    { ── Upgrade Step 2b: Install barcode relay service if not present }
+    ProgressPage.SetProgress(85, 100);
+    ProgressPage.SetText('Step 2 of 2:  Installing barcode relay',
+                         'Setting up barcode relay service...');
+    RunPS(AppDir + '\scripts\install-service.ps1',
+          '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
+    { Non-fatal -- relay install failure does not block upgrade }
+
+    ProgressPage.SetProgress(100, 100);
+    ProgressPage.SetText('Upgrade complete!', 'AD SmartPOS has been updated successfully.');
+    ProgressPage.Hide;
+    Exit;
+  end;
+
+  { ============================================================
+    FRESH INSTALL PATH -- no existing install
+    Run all 5 steps.
+    ============================================================ }
 
   { ── Step 1: Configure system ─────────────────────────────── }
   ShowStep(1, 'Configuring system', 'Creating directories and firewall rules...');
@@ -513,12 +634,21 @@ begin
   else
     Msg := Msg + Space + 'Type: Custom' + NewLine;
   Msg := Msg + NewLine;
-  Msg := Msg + 'Post-install steps:' + NewLine;
-  Msg := Msg + Space + '1. Configure system directories and firewall' + NewLine;
-  Msg := Msg + Space + '2. Generate secure credentials'               + NewLine;
-  Msg := Msg + Space + '3. Install PostgreSQL 15  (2-3 min)'         + NewLine;
-  Msg := Msg + Space + '4. Create database and apply schema'          + NewLine;
-  Msg := Msg + Space + '5. Register and start Windows service'        + NewLine;
+  if IsUpgrade then
+  begin
+    Msg := Msg + 'UPGRADE MODE -- existing installation detected.' + NewLine;
+    Msg := Msg + 'Your database and credentials will be preserved.' + NewLine + NewLine;
+    Msg := Msg + 'Steps that will run:' + NewLine;
+    Msg := Msg + Space + '1. Refresh firewall rules and configuration' + NewLine;
+    Msg := Msg + Space + '2. Restart service with new version'         + NewLine;
+  end else begin
+    Msg := Msg + 'FRESH INSTALL -- all steps will run:' + NewLine;
+    Msg := Msg + Space + '1. Configure system directories and firewall' + NewLine;
+    Msg := Msg + Space + '2. Generate secure credentials'               + NewLine;
+    Msg := Msg + Space + '3. Install PostgreSQL 15  (2-3 min)'         + NewLine;
+    Msg := Msg + Space + '4. Create database and apply schema'          + NewLine;
+    Msg := Msg + Space + '5. Register and start Windows service'        + NewLine;
+  end;
   Msg := Msg + NewLine;
   Msg := Msg + MemoTasksInfo;
   Result := Msg;
@@ -528,16 +658,30 @@ end;
   CurPageChanged -- populate finish page with connection info.
   ---------------------------------------------------------------- }
 procedure CurPageChanged(CurPageID: Integer);
+var
+  Msg : String;
 begin
   if CurPageID = wpFinished then
-    WizardForm.FinishedLabel.Caption :=
-      'AD SmartPOS has been installed successfully!' + #13#10 + #13#10 +
-      'Connection Information:' + #13#10 +
-      '  Local URL   : http://localhost:' + IntToStr(BACKEND_PORT) + #13#10 +
-      '  Network URL : http://' + LocalIPAddress + ':' + IntToStr(BACKEND_PORT) + #13#10 + #13#10 +
-      'Credentials saved to:' + #13#10 +
-      '  ' + ExpandConstant('{commonappdata}\AD-SmartPOS\config\credentials-report.html') + #13#10 + #13#10 +
-      'Support: https://adsmartpos.com/support';
+  begin
+    if IsUpgrade then
+    begin
+      Msg := 'AD SmartPOS has been upgraded successfully!' + #13#10 + #13#10 +
+             'The application is now running the new version.' + #13#10 +
+             'Your data, database and credentials are untouched.' + #13#10 + #13#10 +
+             'Connection Information:' + #13#10 +
+             '  Local URL   : http://localhost:' + IntToStr(BACKEND_PORT) + #13#10 +
+             '  Network URL : http://' + LocalIPAddress + ':' + IntToStr(BACKEND_PORT);
+    end else begin
+      Msg := 'AD SmartPOS has been installed successfully!' + #13#10 + #13#10 +
+             'Connection Information:' + #13#10 +
+             '  Local URL   : http://localhost:' + IntToStr(BACKEND_PORT) + #13#10 +
+             '  Network URL : http://' + LocalIPAddress + ':' + IntToStr(BACKEND_PORT) + #13#10 + #13#10 +
+             'Credentials saved to:' + #13#10 +
+             '  ' + ExpandConstant('{commonappdata}\AD-SmartPOS\config\credentials-report.html') + #13#10 + #13#10 +
+             'Support: https://adsmartpos.com/support';
+    end;
+    WizardForm.FinishedLabel.Caption := Msg;
+  end;
 end;
 
 { ----------------------------------------------------------------

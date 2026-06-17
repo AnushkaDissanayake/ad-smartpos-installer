@@ -165,7 +165,8 @@ function Update-LastBackupTimestamp {
         $cfg = Get-Content $appCfg -Raw | ConvertFrom-Json | ConvertTo-Hashtable
         $cfg['lastBackup'] = (Get-Date -Format 'o')
         $cfg['lastBackupFile'] = $BackupFilePath
-        $cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $appCfg -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($appCfg, ($cfg | ConvertTo-Json -Depth 5), $utf8NoBom)
         Write-Log "Updated lastBackup timestamp in app-config.json."
     } catch {
         Write-Log "Failed to update app-config.json: $_" 'WARN'

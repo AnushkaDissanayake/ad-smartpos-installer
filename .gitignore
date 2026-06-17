@@ -1,5 +1,7 @@
 # Build output
 build/output/
+build/output-client/
+build/tauri-staged/
 dist/
 dist-electron/
 
@@ -8,6 +10,7 @@ resources/postgresql-installer/
 resources/winsw/
 resources/jre/
 resources/liberica-jre-21.zip
+resources/nodejs/
 
 # Electron node_modules
 electron/node_modules/

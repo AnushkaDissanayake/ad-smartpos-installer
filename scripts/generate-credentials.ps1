@@ -368,7 +368,8 @@ function Write-CredentialsReport {
 </html>
 "@
 
-    Set-Content -Path $Path -Value $html -Encoding UTF8
+    $utf8NoBomHtml = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, $html, $utf8NoBomHtml)
     Write-Log "Credentials report written to: $Path"
 }
 
@@ -422,7 +423,8 @@ try {
         adminPassword   = $result.AdminPassword
         generatedAt     = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
     }
-    $credPayload | ConvertTo-Json -Depth 3 | Set-Content $credFile -Encoding UTF8
+    $utf8NoBomCred = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($credFile, ($credPayload | ConvertTo-Json -Depth 3), $utf8NoBomCred)
     # Lock down the file: Administrators + SYSTEM full control only, remove Users
     $acl = Get-Acl $credFile
     $acl.SetAccessRuleProtection($true, $false)

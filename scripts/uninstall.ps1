@@ -64,9 +64,10 @@ $ScheduledTasks = @(
 )
 $RegistryPaths = @(
     'HKLM:\SOFTWARE\AD-SmartPOS',
-    'HKCU:\SOFTWARE\AD-SmartPOS',
-    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AD-SmartPOS'
+    'HKCU:\SOFTWARE\AD-SmartPOS'
 )
+# Inno Setup uninstall key uses the AppId GUID
+$InnoUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E7F3A2D1-9B4C-4E8F-A1D2-3C5B6E7F8A9B}_is1'
 $StartMenuDir   = [System.Environment]::GetFolderPath('CommonStartMenu') + '\Programs\AD-SmartPOS'
 $DesktopLnkPath = [System.Environment]::GetFolderPath('CommonDesktopDirectory') + '\AD SmartPOS.lnk'
 
@@ -162,6 +163,26 @@ function Remove-BackendService {
         Write-Log "sc.exe delete: $scOut"
     } else {
         Write-Log "Service '$ServiceName' no longer exists after WinSW uninstall."
+    }
+
+    # Also remove barcode relay service
+    $relaySvcName = 'AD-SmartPOS-Relay'
+    $relayWinsw   = Join-Path $ServiceDir 'winsw-relay.exe'
+    $relaySvc     = Get-Service -Name $relaySvcName -ErrorAction SilentlyContinue
+    if ($null -ne $relaySvc) {
+        Write-Log "Stopping and removing barcode relay service..."
+        Stop-Service -Name $relaySvcName -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        if (Test-Path $relayWinsw) {
+            Push-Location $ServiceDir
+            & $relayWinsw uninstall 2>&1 | Out-Null
+            Pop-Location
+        }
+        $relayRemaining = Get-Service -Name $relaySvcName -ErrorAction SilentlyContinue
+        if ($null -ne $relayRemaining) {
+            & sc.exe delete $relaySvcName 2>&1 | Out-Null
+        }
+        Write-Log "Barcode relay service removed."
     }
 }
 
@@ -334,6 +355,27 @@ function Remove-ProgramData {
 function Remove-InstallDirectory {
     Write-Log "--- Step 7: Remove Program Files directory ---"
 
+    # Kill Electron/AD SmartPOS process if still running -- it locks files in the install dir
+    $electronProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match 'AD SmartPOS|electron' -or
+        ($_.MainWindowTitle -match 'AD SmartPOS') -or
+        ($_.Path -like "*AD-SmartPOS*")
+    }
+    foreach ($proc in $electronProcs) {
+        try {
+            Write-Log "Killing process: $($proc.Name) (PID $($proc.Id))"
+            $proc.Kill()
+            $proc.WaitForExit(5000)
+        } catch {
+            Write-Log "Could not kill process $($proc.Name): $_" 'WARN'
+        }
+    }
+    # Also kill by executable name patterns
+    @('AD SmartPOS', 'adsmartpos') | ForEach-Object {
+        Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
+
     if (Test-Path $InstallDir) {
         try {
             # Give WinSW a moment to fully stop before deleting its exe
@@ -358,6 +400,8 @@ function Remove-InstallDirectory {
 # ---------------------------------------------------------------------------
 function Remove-RegistryEntries {
     Write-Log "--- Step 8: Remove registry entries ---"
+
+    # App-specific keys
     foreach ($path in $RegistryPaths) {
         if (Test-Path $path) {
             try {
@@ -366,19 +410,26 @@ function Remove-RegistryEntries {
             } catch {
                 Write-Log "Failed to remove registry key '$path': $_" 'WARN'
             }
-        } else {
-            Write-Log "Registry key '$path' not found; skipping."
         }
     }
 
-    # Also remove the PostgreSQL registry subtree if we uninstalled it
+    # Inno Setup uninstall key (GUID-based) -- this removes the entry from Control Panel
+    if (Test-Path $InnoUninstallKey) {
+        try {
+            Remove-Item $InnoUninstallKey -Recurse -Force
+            Write-Log "Removed Inno Setup uninstall registry key."
+        } catch {
+            Write-Log "Failed to remove Inno uninstall key: $_" 'WARN'
+        }
+    }
+
+    # PostgreSQL registry entries for our installation
     if (-not $KeepDatabase) {
         $pgRegPaths = @(
             'HKLM:\SOFTWARE\PostgreSQL',
             'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL'
         )
         foreach ($path in $pgRegPaths) {
-            # Only remove our custom installation entries, not a system-wide PostgreSQL
             $ourKey = Join-Path $path 'Installations\postgresql-AD-SmartPOS-15'
             if (Test-Path $ourKey) {
                 try {
@@ -456,8 +507,9 @@ function Start-Uninstall {
 # ---------------------------------------------------------------------------
 try {
     $result = Start-Uninstall
-    return $result
+    if ($result -and $result.Success -eq $false) { exit 1 }
+    exit 0
 } catch {
     Write-Log "Fatal unhandled exception: $_" 'ERROR'
-    return @{ Success = $false; Error = $_.ToString() }
+    exit 1
 }

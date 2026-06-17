@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WinSW Service Descriptor — AD SmartPOS Barcode Relay
+  WebSocket relay that pairs mobile phone scanner with PC receiver.
+  Runs on port 27183.
+-->
+<service>
+  <id>AD-SmartPOS-Relay</id>
+  <name>AD SmartPOS Barcode Relay</name>
+  <description>AD SmartPOS WebSocket barcode relay service (port 27183)</description>
+
+  <executable>%BASE%\..\nodejs\node.exe</executable>
+  <arguments>"%BASE%\..\barcode-relay\server.mjs"</arguments>
+
+  <workingdirectory>%BASE%\..\barcode-relay</workingdirectory>
+
+  <env name="BARCODE_RELAY_PORT" value="27183"/>
+  <env name="NODE_ENV" value="production"/>
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <logmode>rotate</logmode>
+  <logpath>C:\ProgramData\AD-SmartPOS\Logs</logpath>
+
+  <log mode="roll-by-size-time">
+    <sizeThreshold>5120</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <zipOlderThanNumDays>5</zipOlderThanNumDays>
+  </log>
+
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="20 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <waithint>30 sec</waithint>
+  <sleeptime>1 sec</sleeptime>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+  <priority>Normal</priority>
+</service>

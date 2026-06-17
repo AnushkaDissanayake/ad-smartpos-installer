@@ -160,6 +160,50 @@ function Install-PostgreSQL {
             return @{ Success = $false; Error = $runResult.Error; AlreadyInstalled = $true }
         }
 
+        # Update postgres superuser password to match the newly generated credentials.
+        # This is critical on reinstall -- new random password generated but old PG still has old password.
+        Write-Log "Updating postgres superuser password to match new credentials..."
+        $psqlExe = Join-Path $pgBinPath 'psql.exe'
+        # Try trust auth first (pg_hba may already allow local connections)
+        $safePassword = $SuperPassword -replace "'", "''"
+        $env:PGPASSWORD        = ''
+        $env:PGCONNECT_TIMEOUT = '10'
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $out = & $psqlExe -U postgres -d postgres --no-psqlrc -c "ALTER USER postgres WITH PASSWORD '$safePassword';" 2>&1
+        $rc  = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+        $env:PGPASSWORD        = $null
+        $env:PGCONNECT_TIMEOUT = $null
+        if ($rc -eq 0) {
+            Write-Log "postgres superuser password updated successfully."
+        } else {
+            Write-Log "Could not update postgres password via trust auth (exit $rc): $($out -join ' | '). Will use pg_hba patch." 'WARN'
+            # Patch pg_hba.conf to trust, update password, restore
+            $hbaPath = $null
+            $hbaCandidates = @(
+                'C:\ProgramData\AD-SmartPOS\PostgreSQL\data\pg_hba.conf',
+                'C:\Program Files\PostgreSQL\15\data\pg_hba.conf',
+                'C:\Program Files\PostgreSQL\16\data\pg_hba.conf',
+                'C:\Program Files\PostgreSQL\17\data\pg_hba.conf',
+                'C:\Program Files\PostgreSQL\18\data\pg_hba.conf'
+            )
+            foreach ($c in $hbaCandidates) { if (Test-Path $c) { $hbaPath = $c; break } }
+            if ($hbaPath) {
+                $hbaOrig = [System.IO.File]::ReadAllText($hbaPath)
+                $trustLine = "host all all 127.0.0.1/32 trust`r`nhost all all ::1/128 trust`r`n"
+                $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+                [System.IO.File]::WriteAllText($hbaPath, $trustLine + $hbaOrig, $utf8NoBom)
+                & (Join-Path $pgBinPath 'pg_ctl.exe') reload -D (Split-Path $hbaPath) 2>$null
+                Start-Sleep -Seconds 2
+                $env:PGPASSWORD = ''; $prev2 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+                & $psqlExe -U postgres -d postgres --no-psqlrc -c "ALTER USER postgres WITH PASSWORD '$safePassword';" 2>&1 | Out-Null
+                $ErrorActionPreference = $prev2; $env:PGPASSWORD = $null
+                [System.IO.File]::WriteAllText($hbaPath, $hbaOrig, $utf8NoBom)
+                & (Join-Path $pgBinPath 'pg_ctl.exe') reload -D (Split-Path $hbaPath) 2>$null
+                Write-Log "postgres password updated via pg_hba patch."
+            }
+        }
+
         return @{
             Success          = $true
             PgBinPath        = $pgBinPath
@@ -363,7 +407,8 @@ try {
             } catch {}
         }
         $state['pgBinPath'] = $result.PgBinPath
-        $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json), $utf8NoBom)
     }
     if (-not $result.Success) { exit 1 }
     exit 0

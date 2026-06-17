@@ -174,7 +174,8 @@ function Invoke-Psql {
     )
     $psqlExe = Join-Path $PgBinPath 'psql.exe'
     $tmpSql  = [System.IO.Path]::GetTempFileName() + '.sql'
-    Set-Content -Path $tmpSql -Value $Sql -Encoding UTF8
+    $utf8NoBomTmp = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($tmpSql, $Sql, $utf8NoBomTmp)
     try {
         $env:PGPASSWORD        = ''
         $env:PGCONNECT_TIMEOUT = '15'
@@ -256,8 +257,10 @@ function Save-Credentials {
         createdAt           = (Get-Date -Format 'o')
         note                = 'Passwords encrypted with Windows DPAPI. Use ConvertTo-SecureString to decrypt.'
     }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+
     $credPath = Join-Path $ConfigDir 'db-credentials.json'
-    $credObj | ConvertTo-Json -Depth 5 | Set-Content -Path $credPath -Encoding UTF8
+    [System.IO.File]::WriteAllText($credPath, ($credObj | ConvertTo-Json -Depth 5), $utf8NoBom)
     Write-Log "Encrypted credentials saved to $credPath"
 
     # app-config.json for Java (Spring Boot reads plain values at startup)
@@ -270,7 +273,7 @@ function Save-Credentials {
     $existing['dbName']     = $DbNameVal
     $existing['dbUser']     = $DbUserVal
     $existing['dbPassword'] = $DbPasswordVal   # plain -- Java app needs this
-    $existing | ConvertTo-Json -Depth 5 | Set-Content -Path $appCfgPath -Encoding UTF8
+    [System.IO.File]::WriteAllText($appCfgPath, ($existing | ConvertTo-Json -Depth 5), $utf8NoBom)
     Write-Log "app-config.json updated at $appCfgPath"
 }
 
@@ -279,7 +282,8 @@ function Write-ApplicationProperties {
         [string]$DbNameVal,
         [string]$DbUserVal,
         [string]$DbPasswordVal,
-        [string]$JwtSecretVal
+        [string]$JwtSecretVal,
+        [string]$PgSuperPasswordVal
     )
 
     $installDir  = 'C:\Program Files\AD-SmartPOS'
@@ -319,6 +323,8 @@ pos.otp.subscription-request-cooldown-minutes=5
 
 # App owner (receives subscription activation emails)
 pos.app-owner.email=anushka.dmam@gmail.com
+pos.app-owner.name=Anushka Dissanayake
+pos.installer.pg-super-password=$PgSuperPasswordVal
 
 # Email (Gmail SMTP)
 spring.mail.host=smtp.gmail.com
@@ -346,6 +352,9 @@ management.server.address=127.0.0.1
 logging.file.name=C:/ProgramData/AD-SmartPOS/Logs/backend.log
 logging.logback.rollingpolicy.max-file-size=10MB
 logging.logback.rollingpolicy.max-history=5
+logging.level.root=WARN
+logging.level.lk.codewiz=INFO
+logging.level.lk.codewiz.pos.controller=DEBUG
 "@
 
     $propsPath = Join-Path $ConfigDir 'application.properties'
@@ -466,7 +475,8 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
     Save-Credentials -DbNameVal $DbName -DbUserVal $DbUser `
                      -DbPasswordVal $DbPassword -SuperPasswordVal $SuperPassword
     Write-ApplicationProperties -DbNameVal $DbName -DbUserVal $DbUser `
-                                -DbPasswordVal $DbPassword -JwtSecretVal $JwtSecret
+                                -DbPasswordVal $DbPassword -JwtSecretVal $JwtSecret `
+                                -PgSuperPasswordVal $SuperPassword
 
     Write-Log "Database setup completed successfully."
     return @{ Success = $true; DbName = $DbName; DbUser = $DbUser }

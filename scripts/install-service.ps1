@@ -144,6 +144,12 @@ function New-WinSwConfig {
     )
 
     $jarPath  = Join-Path $InstallDir 'backend\pos.jar'
+    $javaExe  = Join-Path $InstallDir 'jre\bin\java.exe'
+    # Fallback to system java if bundled JRE not present
+    if (-not (Test-Path $javaExe)) {
+        $javaExe = 'java'
+        Write-Log "Bundled JRE not found at $javaExe -- falling back to system java" 'WARN'
+    }
     $jvmOpts  = '-Xms256m -Xmx1024m -XX:+UseG1GC -Dfile.encoding=UTF-8'
     $appProps = Join-Path $DataDirectory 'config\application.properties'
     $logDir   = Join-Path $DataDirectory 'Logs'
@@ -159,7 +165,7 @@ function New-WinSwConfig {
   <name>AD SmartPOS Backend</name>
   <description>AD-SmartPOS point-of-sale backend service (Spring Boot)</description>
 
-  <executable>java</executable>
+  <executable>$javaExe</executable>
   <arguments>$jvmOpts -jar "$jarPath" --spring.config.location=file:"$appProps"</arguments>
 
   <startmode>Automatic</startmode>
@@ -183,7 +189,8 @@ function New-WinSwConfig {
 </service>
 "@
 
-    Set-Content -Path $XmlPath -Value $xml -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($XmlPath, $xml, $utf8NoBom)
     Write-Log "WinSW XML config written to $XmlPath"
 }
 
@@ -340,12 +347,105 @@ function Install-PosService {
 }
 
 # ---------------------------------------------------------------------------
+# Install barcode relay as a separate Windows service
+# ---------------------------------------------------------------------------
+function Install-RelayService {
+    $relaySvcName = 'AD-SmartPOS-Relay'
+    $relaySvcDir  = Join-Path $InstallDir 'service'
+    $relayWinsw   = Join-Path $relaySvcDir 'winsw-relay.exe'
+    $relayXml     = Join-Path $relaySvcDir 'winsw-relay.xml'
+    $relayServer  = Join-Path $InstallDir 'barcode-relay\server.mjs'
+    $nodeExe      = Join-Path $InstallDir 'nodejs\node.exe'
+
+    # Check Node.js bundled
+    if (-not (Test-Path $nodeExe)) {
+        Write-Log "Bundled Node.js not found at $nodeExe -- skipping relay service." 'WARN'
+        return
+    }
+
+    # Check relay script
+    if (-not (Test-Path $relayServer)) {
+        Write-Log "Barcode relay server.mjs not found at $relayServer -- skipping relay service." 'WARN'
+        return
+    }
+
+    # Copy winsw as winsw-relay.exe (WinSW needs unique exe name per service)
+    $srcWinsw = Join-Path $relaySvcDir 'winsw.exe'
+    if (-not (Test-Path $relayWinsw)) {
+        Copy-Item $srcWinsw $relayWinsw -Force
+        Write-Log "Copied winsw-relay.exe"
+    }
+
+    # Write relay XML config
+    $xmlContent = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<service>
+  <id>$relaySvcName</id>
+  <name>AD SmartPOS Barcode Relay</name>
+  <description>AD SmartPOS WebSocket barcode relay service (port 27183)</description>
+  <executable>$nodeExe</executable>
+  <arguments>"$relayServer"</arguments>
+  <workingdirectory>$(Join-Path $InstallDir 'barcode-relay')</workingdirectory>
+  <env name="BARCODE_RELAY_PORT" value="27183"/>
+  <env name="NODE_ENV" value="production"/>
+  <startmode>Automatic</startmode>
+  <logmode>rotate</logmode>
+  <logpath>$DataDir\Logs</logpath>
+  <log mode="roll-by-size-time">
+    <sizeThreshold>5120</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <zipOlderThanNumDays>5</zipOlderThanNumDays>
+  </log>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="20 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <waithint>30 sec</waithint>
+  <sleeptime>1 sec</sleeptime>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+</service>
+"@
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($relayXml, $xmlContent, $utf8NoBom)
+
+    # Remove existing relay service if present
+    $existing = Get-Service -Name $relaySvcName -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        Stop-Service -Name $relaySvcName -Force -ErrorAction SilentlyContinue
+        Push-Location $relaySvcDir
+        & $relayWinsw uninstall 2>&1 | Out-Null
+        Pop-Location
+        Start-Sleep -Seconds 2
+    }
+
+    # Register relay service
+    Write-Log "Registering barcode relay service..."
+    Push-Location $relaySvcDir
+    $out = & $relayWinsw install 2>&1
+    $rc  = $LASTEXITCODE
+    Pop-Location
+    if ($rc -ne 0) {
+        Write-Log "Relay service install failed (exit $rc): $($out -join ' | ')" 'WARN'
+        return
+    }
+
+    Set-Service -Name $relaySvcName -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name $relaySvcName -ErrorAction SilentlyContinue
+    Write-Log "Barcode relay service installed and started."
+}
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 try {
     $result = Install-PosService
     Write-Log "install-service.ps1 finished. Success=$($result.Success)"
     if (-not $result.Success) { exit 1 }
+
+    # Install barcode relay service (non-fatal if it fails)
+    Install-RelayService
+
     exit 0
 } catch {
     Write-Log "Unhandled exception in install-service.ps1: $_" 'ERROR'
