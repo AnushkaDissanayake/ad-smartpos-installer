@@ -141,14 +141,43 @@ function Enable-PgTrust {
     # Set-Content -Encoding UTF8 on PS 5.1 writes a BOM, so use .NET directly.
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($script:HbaPath, $newContent, $utf8NoBom)
-    # Reload PostgreSQL config
+    # Reload PostgreSQL config -- ignore errors (stale PID from crashed process is common)
     $pgCtl = Join-Path $PgBinPath 'pg_ctl.exe'
     $svc   = Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $svc) {
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         $result = & $pgCtl reload -D (Split-Path $script:HbaPath) 2>&1
+        $ErrorActionPreference = $prev
+        $reloadOk = $result -notmatch 'No such process|could not send'
         Write-Log "pg_ctl reload: $($result -join ' | ')"
+
+        if (-not $reloadOk) {
+            # Stale PID -- pg_ctl cannot signal the process. Restart the service
+            # so PostgreSQL re-reads pg_hba.conf from disk.
+            Write-Log "Stale PID detected -- restarting PostgreSQL service to apply pg_hba.conf." 'WARN'
+            try {
+                Restart-Service -Name $svc.Name -Force
+                Write-Log "PostgreSQL service restarted."
+            } catch {
+                Write-Log "Restart-Service failed: $_ -- trying stop/start." 'WARN'
+                Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 3
+                Start-Service -Name $svc.Name -ErrorAction SilentlyContinue
+            }
+            # Wait for PostgreSQL to accept connections again
+            $ready = $false
+            for ($i = 0; $i -lt 12; $i++) {
+                Start-Sleep -Seconds 3
+                try {
+                    $tcp = New-Object System.Net.Sockets.TcpClient
+                    $tcp.Connect('127.0.0.1', 5432); $tcp.Close()
+                    $ready = $true; break
+                } catch {}
+            }
+            if (-not $ready) { Write-Log "PostgreSQL did not come back up after restart." 'WARN' }
+        }
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 1
     return $true
 }
 
@@ -158,8 +187,14 @@ function Disable-PgTrust {
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($script:HbaPath, $script:HbaOrigContent, $utf8NoBom)
     $pgCtl = Join-Path $PgBinPath 'pg_ctl.exe'
-    $result = & $pgCtl reload -D (Split-Path $script:HbaPath) 2>&1
-    Write-Log "pg_ctl reload (restore): $($result -join ' | ')"
+    try {
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $result = & $pgCtl reload -D (Split-Path $script:HbaPath) 2>&1
+        $ErrorActionPreference = $prev
+        Write-Log "pg_ctl reload (restore): $($result -join ' | ')"
+    } catch {
+        Write-Log "pg_ctl reload (restore) failed -- ignored." 'WARN'
+    }
     Start-Sleep -Seconds 1
 }
 
@@ -297,7 +332,7 @@ function Write-ApplicationProperties {
 # DO NOT edit manually. To reconfigure run: reconfigure.ps1
 
 # DataSource
-spring.datasource.url=jdbc:postgresql://localhost:5432/$DbNameVal
+spring.datasource.url=jdbc:postgresql://localhost:5432/$($DbNameVal)?sslmode=disable
 spring.datasource.username=$DbUserVal
 spring.datasource.password=$DbPasswordVal
 spring.datasource.driver-class-name=org.postgresql.Driver
@@ -306,6 +341,7 @@ spring.datasource.driver-class-name=org.postgresql.Driver
 spring.jpa.hibernate.ddl-auto=update
 spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect
 spring.jpa.show-sql=false
+spring.jpa.open-in-view=false
 
 # JWT
 pos.jwt.secret=$JwtSecretVal
@@ -513,10 +549,12 @@ try {
     # Final fallback: search common locations
     if ([string]::IsNullOrWhiteSpace($PgBinPath) -or -not (Test-Path (Join-Path $PgBinPath 'psql.exe'))) {
         $candidates = @(
+            'C:\Program Files\AD-SmartPOS\PostgreSQL\bin',
             'C:\Program Files\PostgreSQL\15\bin',
             'C:\Program Files\PostgreSQL\16\bin',
-            'C:\Program Files\PostgreSQL\14\bin',
-            'C:\Program Files\AD-SmartPOS\PostgreSQL\bin'
+            'C:\Program Files\PostgreSQL\17\bin',
+            'C:\Program Files\PostgreSQL\18\bin',
+            'C:\Program Files\PostgreSQL\14\bin'
         )
         foreach ($c in $candidates) { if (Test-Path (Join-Path $c 'psql.exe')) { $PgBinPath = $c; break } }
     }

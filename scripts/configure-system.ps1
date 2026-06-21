@@ -96,8 +96,9 @@ function Initialize-Directories {
             # Disable ACL inheritance and copy existing entries
             $acl.SetAccessRuleProtection($true, $false)
 
-            # Remove all existing rules first for a clean slate
-            $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+            # Remove all existing rules (snapshot first to avoid modifying collection during iteration)
+            $existingRules = @($acl.Access)
+            foreach ($rule in $existingRules) { $acl.RemoveAccessRule($rule) | Out-Null }
 
             $inherit  = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
             $propagate = [System.Security.AccessControl.PropagationFlags]::None
@@ -343,8 +344,9 @@ function Configure-System {
 try {
     $result = Configure-System
     Write-Log "configure-system.ps1 finished. Success=$($result.Success)"
-    return $result
+    if (-not $result.Success) { exit 1 }
+    exit 0
 } catch {
     Write-Log "Unhandled exception in configure-system.ps1: $_" 'ERROR'
-    return @{ Success = $false; Error = $_.ToString() }
+    exit 1
 }

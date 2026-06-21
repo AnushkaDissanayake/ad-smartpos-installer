@@ -13,7 +13,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 
 function Write-Log {
     param([string]$Message, [string]$Level = 'INFO')
@@ -46,9 +46,10 @@ try {
     $jarPath  = Join-Path $InstallDir 'backend\pos.jar'
     $appProps = Join-Path $DataDir 'config\application.properties'
     $logDir2  = Join-Path $DataDir 'Logs'
-    $jvmOpts  = '-Xms256m -Xmx1024m -XX:+UseG1GC -Dfile.encoding=UTF-8'
-    $javaExe  = Join-Path $InstallDir 'jre\bin\java.exe'
+    $jvmOpts     = '-Xms256m -Xmx1024m -XX:+UseG1GC -Dfile.encoding=UTF-8'
+    $javaExe     = Join-Path $InstallDir 'jre\bin\java.exe'
     if (-not (Test-Path $javaExe)) { $javaExe = 'java' }
+    $appPropsUri = 'file:///' + $appProps.Replace('\', '/')
 
     $xmlContent = @"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,7 +58,7 @@ try {
   <name>AD SmartPOS Backend</name>
   <description>AD-SmartPOS point-of-sale backend service (Spring Boot)</description>
   <executable>$javaExe</executable>
-  <arguments>$jvmOpts -jar "$jarPath" --spring.config.location=file:"$appProps"</arguments>
+  <arguments>$jvmOpts -jar "$jarPath" --spring.config.location=$appPropsUri</arguments>
   <startmode>Automatic</startmode>
   <log mode="roll-by-size">
     <logpath>$logDir2</logpath>
@@ -68,7 +69,7 @@ try {
   <onfailure action="restart" delay="60 sec"/>
   <onfailure action="restart" delay="120 sec"/>
   <resetfailure>1 hour</resetfailure>
-  <env name="SPRING_PROFILES_ACTIVE" value="production"/>
+  <!-- SPRING_PROFILES_ACTIVE intentionally not set: application.properties controls datasource -->
   <stopparentprocessfirst>true</stopparentprocessfirst>
   <waithint>30 sec</waithint>
   <sleeptime>1 sec</sleeptime>
@@ -90,10 +91,41 @@ try {
         if ($rc -ne 0) { Write-Log "WinSW install failed but continuing..." 'WARN' }
     }
 
+    # ---- Wait for service to fully stop before starting ----
+    # The installer stops the service before copying files; wait for Stopped (not just not-Running)
+    # so we don't try to start a service that is still in StopPending state.
+    $waited = 0
+    while ($waited -lt 30) {
+        $svcState = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($null -eq $svcState -or $svcState.Status -eq 'Stopped') { break }
+        Start-Sleep -Seconds 2
+        $waited += 2
+    }
+    $svcCheck = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    Write-Log "Service state before start: $(if ($svcCheck) { $svcCheck.Status } else { 'not found' })"
+
     # ---- Start service ----
-    Write-Log "Starting service '$ServiceName'..."
-    Start-Service -Name $ServiceName -ErrorAction Stop
-    Write-Log "Service started."
+    # Use WinSW to start (more reliable than Start-Service during installer context)
+    Write-Log "Starting service '$ServiceName' via WinSW..."
+    Push-Location $svcDir
+    $startOut = & $winswExe start 2>&1
+    $startRc  = $LASTEXITCODE
+    Pop-Location
+    Write-Log "WinSW start: rc=$startRc  $($startOut -join ' | ')"
+
+    # Fallback to Start-Service if WinSW start failed
+    if ($startRc -ne 0) {
+        Write-Log "WinSW start failed, trying Start-Service..." 'WARN'
+        Start-Sleep -Seconds 3
+        try {
+            Start-Service -Name $ServiceName -ErrorAction Stop
+            Write-Log "Service started via Start-Service."
+        } catch {
+            Write-Log "Start-Service also failed: $_ -- service may start on its own." 'WARN'
+        }
+    } else {
+        Write-Log "Service started."
+    }
 
     # ---- Wait for Spring Boot health ----
     Write-Log "Waiting for backend on port 27182 (timeout 120s)..."

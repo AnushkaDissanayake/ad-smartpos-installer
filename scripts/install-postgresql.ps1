@@ -147,24 +147,58 @@ function Install-PostgreSQL {
         }
 
         if ([string]::IsNullOrWhiteSpace($pgBinPath) -or -not (Test-Path (Join-Path $pgBinPath 'pg_ctl.exe'))) {
-            $msg = "PostgreSQL appears installed but pg_ctl.exe could not be located."
-            Write-Log $msg 'ERROR'
-            return @{ Success = $false; Error = $msg; AlreadyInstalled = $true }
+            # Binaries missing but service/registry still registered -- stale uninstall.
+            # Clean up and fall through to fresh install instead of failing.
+            Write-Log "PostgreSQL service/registry exists but binaries are missing -- cleaning up stale install." 'WARN'
+
+            $pgSvc = Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $pgSvc) {
+                try { Stop-Service -Name $pgSvc.Name -Force -ErrorAction SilentlyContinue } catch {}
+                & sc.exe delete $pgSvc.Name 2>&1 | Out-Null
+                Write-Log "Removed stale service: $($pgSvc.Name)"
+            }
+            @('HKLM:\SOFTWARE\PostgreSQL', 'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL') | ForEach-Object {
+                if (Test-Path $_) {
+                    Remove-Item $_ -Recurse -Force -ErrorAction SilentlyContinue
+                    Write-Log "Removed stale registry: $_"
+                }
+            }
+            # Reset flag so execution falls to fresh install below
+            $alreadyInstalled = $false
         }
 
+        if ($alreadyInstalled) {
         Write-Log "pg_ctl.exe located at: $pgBinPath"
 
-        # Ensure service is running
+        # Fast path: if PostgreSQL is already accepting connections on port 5432,
+        # nothing needs to be done -- skip password update and return immediately.
+        $alreadyListening = $false
+        try {
+            $tcp = New-Object System.Net.Sockets.TcpClient
+            $tcp.Connect('127.0.0.1', 5432)
+            $tcp.Close()
+            $alreadyListening = $true
+        } catch {}
+
+        if ($alreadyListening) {
+            Write-Log "PostgreSQL already accepting connections on port 5432 -- skipping password update."
+            return @{
+                Success          = $true
+                PgBinPath        = $pgBinPath
+                AlreadyInstalled = $true
+                Version          = if ($null -ne $regInfo) { $regInfo.Version } else { 'unknown' }
+            }
+        }
+
+        # Port not open -- service exists but is stopped. Ensure it starts,
+        # then update the superuser password to match newly generated credentials.
         $runResult = Ensure-ServiceRunning -PgBinPath $pgBinPath
         if (-not $runResult.Success) {
             return @{ Success = $false; Error = $runResult.Error; AlreadyInstalled = $true }
         }
 
-        # Update postgres superuser password to match the newly generated credentials.
-        # This is critical on reinstall -- new random password generated but old PG still has old password.
         Write-Log "Updating postgres superuser password to match new credentials..."
         $psqlExe = Join-Path $pgBinPath 'psql.exe'
-        # Try trust auth first (pg_hba may already allow local connections)
         $safePassword = $SuperPassword -replace "'", "''"
         $env:PGPASSWORD        = ''
         $env:PGCONNECT_TIMEOUT = '10'
@@ -178,7 +212,6 @@ function Install-PostgreSQL {
             Write-Log "postgres superuser password updated successfully."
         } else {
             Write-Log "Could not update postgres password via trust auth (exit $rc): $($out -join ' | '). Will use pg_hba patch." 'WARN'
-            # Patch pg_hba.conf to trust, update password, restore
             $hbaPath = $null
             $hbaCandidates = @(
                 'C:\ProgramData\AD-SmartPOS\PostgreSQL\data\pg_hba.conf',
@@ -210,9 +243,10 @@ function Install-PostgreSQL {
             AlreadyInstalled = $true
             Version          = if ($null -ne $regInfo) { $regInfo.Version } else { 'unknown' }
         }
+        } # end if ($alreadyInstalled) with valid binaries
     }
 
-    # --- Fresh install ---
+    # --- Fresh install (also reached when stale install was cleaned up above) ---
     Write-Log "PostgreSQL not found. Proceeding with silent installation."
 
     $installerPath = if (-not [string]::IsNullOrWhiteSpace($InstallerPath)) { $InstallerPath } else { Join-Path $PSScriptRoot '..\resources\postgresql-15-installer.exe' }
@@ -331,6 +365,23 @@ function Ensure-ServiceRunning {
 
     if ($null -ne $svc) {
         if ($svc.Status -ne 'Running') {
+            # Remove stale postmaster.pid if the PID inside no longer exists.
+            # This happens when PostgreSQL crashes or is killed -- the file prevents restart.
+            $pidFile = 'C:\ProgramData\AD-SmartPOS\PostgreSQL\data\postmaster.pid'
+            if (Test-Path $pidFile) {
+                try {
+                    $stalePid = [int]((Get-Content $pidFile -TotalCount 1).Trim())
+                    $proc = Get-Process -Id $stalePid -ErrorAction SilentlyContinue
+                    if ($null -eq $proc) {
+                        Remove-Item $pidFile -Force
+                        Write-Log "Removed stale postmaster.pid (PID $stalePid no longer running)." 'WARN'
+                        Start-Sleep -Seconds 2
+                    }
+                } catch {
+                    Write-Log "Could not check postmaster.pid: $_" 'WARN'
+                }
+            }
+
             Write-Log "Starting PostgreSQL service '$($svc.Name)'..."
             try {
                 Start-Service -Name $svc.Name

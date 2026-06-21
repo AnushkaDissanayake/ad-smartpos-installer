@@ -217,12 +217,12 @@ SetupWindowTitle=AD SmartPOS {#MyAppVersion} Setup
   ================================================================ }
 
 const
-  REQ_RAM_MB    = 4096;
+  REQ_RAM_MB    = 2048;
   REQ_DISK_MB   = 10240;
   MIN_WIN_VER   = 10;
   BACKEND_PORT  = 27182;
   TOTAL_STEPS   = 5;
-  UPGRADE_STEPS = 2;   { upgrade only runs configure-system + upgrade-service }
+  UPGRADE_STEPS = 3;   { upgrade runs configure-system + verify-postgresql + upgrade-service }
 
 var
   PageSysCheck      : TWizardPage;
@@ -410,20 +410,32 @@ end;
   ---------------------------------------------------------------- }
 function DetectExistingInstall(): Boolean;
 var
-  ConfigFile : String;
-  JarFile    : String;
-  SvcKey     : String;
-  SvcExists  : Boolean;
+  ConfigFile  : String;
+  PropsFile   : String;
+  JarFile     : String;
+  SvcKey      : String;
+  PgSvcKey    : String;
+  SvcExists   : Boolean;
+  PgExists    : Boolean;
 begin
   ConfigFile := ExpandConstant('{commonappdata}\AD-SmartPOS\config\app-config.json');
   JarFile    := ExpandConstant('{autopf}\AD-SmartPOS\backend\pos.jar');
   SvcKey     := 'SYSTEM\CurrentControlSet\Services\AD-SmartPOS-Backend';
+  PgSvcKey   := 'SYSTEM\CurrentControlSet\Services\postgresql-x64-15';
 
-  { Check if Windows service still registered }
   SvcExists := RegKeyExists(HKEY_LOCAL_MACHINE, SvcKey);
 
-  { Upgrade only if config AND (jar exists OR service registered) }
-  Result := FileExists(ConfigFile) and (FileExists(JarFile) or SvcExists);
+  { PostgreSQL service still registered = our DB survived the uninstall }
+  PgExists  := RegKeyExists(HKEY_LOCAL_MACHINE, PgSvcKey) or
+               DirExists(ExpandConstant('{commonappdata}\AD-SmartPOS\PostgreSQL\data')) or
+               FileExists(ExpandConstant('{commonappdata}\AD-SmartPOS\config\installer-credentials.json'));
+
+  { Only treat as upgrade/reinstall if application.properties exists too --
+    without it the service cannot start, so we must run the full fresh install }
+  PropsFile := ExpandConstant('{commonappdata}\AD-SmartPOS\config\application.properties');
+
+  Result := FileExists(PropsFile) and
+            (PgExists or FileExists(JarFile) or SvcExists);
 end;
 
 { ----------------------------------------------------------------
@@ -437,12 +449,11 @@ begin
 
   if IsUpgrade then
   begin
-    { Inform the user this is an upgrade -- skip DB/PostgreSQL steps }
     WizardForm.WelcomeLabel2.Caption :=
-      'AD SmartPOS is already installed on this computer.' + #13#10 + #13#10 +
-      'This will upgrade the application to a newer version.' + #13#10 + #13#10 +
+      'An existing AD SmartPOS installation or database was detected.' + #13#10 + #13#10 +
       'Your database, credentials, and all data will be preserved.' + #13#10 +
-      'PostgreSQL will NOT be reinstalled.';
+      'PostgreSQL will NOT be reinstalled.' + #13#10 + #13#10 +
+      'Only the application files and service will be installed.';
   end;
 end;
 
@@ -492,8 +503,8 @@ begin
       { Stop the barcode relay service }
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AD-SmartPOS-Relay',
            '', SW_HIDE, ewWaitUntilTerminated, Ret);
-      { Wait for services to fully stop }
-      Sleep(5000);
+      { Wait for services to fully stop (JVM can take 10-15s to shut down gracefully) }
+      Sleep(20000);
     end;
     Exit;
   end;
@@ -505,8 +516,9 @@ begin
 
   { ============================================================
     UPGRADE PATH -- existing install detected
-    Only update firewall/config and restart service with new JAR.
-    PostgreSQL, database, and credentials are untouched.
+    Verifies PostgreSQL is running (reinstalls if binaries were
+    deleted by a previous uninstall), then restarts the service.
+    Database and credentials are always preserved.
     ============================================================ }
   if IsUpgrade then
   begin
@@ -514,8 +526,8 @@ begin
     ProgressPage.Show;
 
     { ── Upgrade Step 1: Update system config (firewall, app-config) }
-    ProgressPage.SetProgress(25, 100);
-    ProgressPage.SetText('Step 1 of 2:  Updating system configuration',
+    ProgressPage.SetProgress(15, 100);
+    ProgressPage.SetText('Step 1 of 3:  Updating system configuration',
                          'Refreshing firewall rules and configuration...');
     Ret := RunPS(AppDir + '\scripts\configure-system.ps1',
                  '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
@@ -523,26 +535,40 @@ begin
       MsgBox('Warning: configure-system returned error ' + IntToStr(Ret) +
              '. Continuing upgrade.', mbInformation, MB_OK);
 
-    { ── Upgrade Step 2: Reinstall services (backend + barcode relay) }
-    ProgressPage.SetProgress(60, 100);
-    ProgressPage.SetText('Step 2 of 2:  Restarting services',
+    { ── Upgrade Step 2: Verify / restore PostgreSQL }
+    { install-postgresql.ps1 is safe to run on every install/upgrade: }
+    {   - If PostgreSQL is already running   -> just verifies port 5432, returns success }
+    {   - If binaries missing (post-uninstall) -> reinstalls silently, preserves data    }
+    ProgressPage.SetProgress(35, 100);
+    ProgressPage.SetText('Step 2 of 3:  Verifying database server',
+                         'Checking PostgreSQL is running. This may take a few minutes if reinstall is needed...');
+    Ret := RunPS(AppDir + '\scripts\install-postgresql.ps1',
+                 '-InstallerPath "' + AppDir + '\resources\postgresql-15-installer.exe" -DataDir "' + DataDir + '"');
+    if Ret <> 0 then begin
+      MsgBox('Warning: PostgreSQL could not be verified (error ' + IntToStr(Ret) + ').' + #13#10 +
+             'The application may not connect to the database.' + #13#10 +
+             'Check logs at ' + DataDir + '\Logs\install.log', mbError, MB_OK);
+    end;
+
+    { ── Upgrade Step 3: Restart backend service with new JAR }
+    ProgressPage.SetProgress(65, 100);
+    ProgressPage.SetText('Step 3 of 3:  Restarting services',
                          'Stopping service, loading new version, starting...');
     Ret := RunPS(AppDir + '\scripts\upgrade-service.ps1',
                  '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
     if Ret <> 0 then begin
-      ProgressPage.Hide;
-      MsgBox('Upgrade step failed (upgrade-service). The new files are installed but ' +
-             'the service may need a manual restart.' + #13#10 +
-             'Check logs at ' + DataDir + '\Logs\install.log', mbError, MB_OK);
-      Exit;
+      MsgBox('The service could not be restarted automatically.' + #13#10 +
+             'The new version is installed. Please restart the service manually:' + #13#10 +
+             '  net start AD-SmartPOS-Backend' + #13#10 + #13#10 +
+             'Check logs at ' + DataDir + '\Logs\install.log', mbInformation, MB_OK);
     end;
 
-    { ── Upgrade Step 2b: Install barcode relay service if not present }
-    ProgressPage.SetProgress(85, 100);
-    ProgressPage.SetText('Step 2 of 2:  Installing barcode relay',
+    { ── Upgrade Step 3b: Install barcode relay service if not present }
+    ProgressPage.SetProgress(90, 100);
+    ProgressPage.SetText('Step 3 of 3:  Installing barcode relay',
                          'Setting up barcode relay service...');
     RunPS(AppDir + '\scripts\install-service.ps1',
-          '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '"');
+          '-InstallDir "' + AppDir + '" -DataDir "' + DataDir + '" -RelayOnly');
     { Non-fatal -- relay install failure does not block upgrade }
 
     ProgressPage.SetProgress(100, 100);
@@ -640,7 +666,8 @@ begin
     Msg := Msg + 'Your database and credentials will be preserved.' + NewLine + NewLine;
     Msg := Msg + 'Steps that will run:' + NewLine;
     Msg := Msg + Space + '1. Refresh firewall rules and configuration' + NewLine;
-    Msg := Msg + Space + '2. Restart service with new version'         + NewLine;
+    Msg := Msg + Space + '2. Verify / restore PostgreSQL if needed'    + NewLine;
+    Msg := Msg + Space + '3. Restart service with new version'         + NewLine;
   end else begin
     Msg := Msg + 'FRESH INSTALL -- all steps will run:' + NewLine;
     Msg := Msg + Space + '1. Configure system directories and firewall' + NewLine;

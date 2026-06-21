@@ -1,4 +1,4 @@
-﻿#Requires -RunAsAdministrator
+#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Installs, starts, and verifies the AD-SmartPOS backend Windows service via WinSW.
@@ -35,7 +35,10 @@ param(
     [string]$ServiceName = 'AD-SmartPOS-Backend',
 
     [Parameter(Mandatory = $false)]
-    [string]$LogFile = 'C:\ProgramData\AD-SmartPOS\Logs\install.log'
+    [string]$LogFile = 'C:\ProgramData\AD-SmartPOS\Logs\install.log',
+
+    # When set, only installs the barcode relay service (skips backend service install)
+    [switch]$RelayOnly
 )
 
 Set-StrictMode -Version Latest
@@ -150,9 +153,10 @@ function New-WinSwConfig {
         $javaExe = 'java'
         Write-Log "Bundled JRE not found at $javaExe -- falling back to system java" 'WARN'
     }
-    $jvmOpts  = '-Xms256m -Xmx1024m -XX:+UseG1GC -Dfile.encoding=UTF-8'
-    $appProps = Join-Path $DataDirectory 'config\application.properties'
-    $logDir   = Join-Path $DataDirectory 'Logs'
+    $jvmOpts     = '-Xms256m -Xmx1024m -XX:+UseG1GC -Dfile.encoding=UTF-8'
+    $appProps    = Join-Path $DataDirectory 'config\application.properties'
+    $appPropsUri = 'file:///' + $appProps.Replace('\', '/')
+    $logDir      = Join-Path $DataDirectory 'Logs'
 
     $xml = @"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -166,7 +170,7 @@ function New-WinSwConfig {
   <description>AD-SmartPOS point-of-sale backend service (Spring Boot)</description>
 
   <executable>$javaExe</executable>
-  <arguments>$jvmOpts -jar "$jarPath" --spring.config.location=file:"$appProps"</arguments>
+  <arguments>$jvmOpts -jar "$jarPath" --spring.config.location=$appPropsUri</arguments>
 
   <startmode>Automatic</startmode>
 
@@ -181,7 +185,7 @@ function New-WinSwConfig {
   <onfailure action="restart" delay="120 sec"/>
   <resetfailure>1 hour</resetfailure>
 
-  <env name="SPRING_PROFILES_ACTIVE" value="production"/>
+  <!-- SPRING_PROFILES_ACTIVE intentionally not set: application.properties controls datasource -->
 
   <stopparentprocessfirst>true</stopparentprocessfirst>
   <waithint>30 sec</waithint>
@@ -439,12 +443,18 @@ function Install-RelayService {
 # Entry point
 # ---------------------------------------------------------------------------
 try {
-    $result = Install-PosService
-    Write-Log "install-service.ps1 finished. Success=$($result.Success)"
-    if (-not $result.Success) { exit 1 }
+    if ($RelayOnly) {
+        # Upgrade path: only reinstall the barcode relay, backend is handled by upgrade-service.ps1
+        Write-Log "RelayOnly mode -- skipping backend service install."
+        Install-RelayService
+    } else {
+        $result = Install-PosService
+        Write-Log "install-service.ps1 finished. Success=$($result.Success)"
+        if (-not $result.Success) { exit 1 }
 
-    # Install barcode relay service (non-fatal if it fails)
-    Install-RelayService
+        # Install barcode relay service (non-fatal if it fails)
+        Install-RelayService
+    }
 
     exit 0
 } catch {

@@ -378,13 +378,24 @@ function Remove-InstallDirectory {
 
     if (Test-Path $InstallDir) {
         try {
-            # Give WinSW a moment to fully stop before deleting its exe
             Start-Sleep -Seconds 2
-            Remove-Item $InstallDir -Recurse -Force
-            Write-Log "Removed: $InstallDir"
+
+            if ($KeepDatabase) {
+                # Delete everything except the PostgreSQL subdirectory --
+                # its binaries are needed to run the service after reinstall.
+                $pgSubDir = Join-Path $InstallDir 'PostgreSQL'
+                Get-ChildItem $InstallDir -Force | Where-Object { $_.FullName -ne $pgSubDir } | ForEach-Object {
+                    try { Remove-Item $_.FullName -Recurse -Force } catch {
+                        Write-Log "Could not remove '$($_.FullName)': $_" 'WARN'
+                    }
+                }
+                Write-Log "Removed install directory contents (PostgreSQL binaries preserved at $pgSubDir)."
+            } else {
+                Remove-Item $InstallDir -Recurse -Force
+                Write-Log "Removed: $InstallDir"
+            }
         } catch {
             Write-Log "Failed to fully remove '$InstallDir': $_" 'WARN'
-            # Try item-by-item
             Get-ChildItem $InstallDir -Recurse | Sort-Object FullName -Descending |
                 ForEach-Object {
                     try { Remove-Item $_.FullName -Force -Recurse } catch {}

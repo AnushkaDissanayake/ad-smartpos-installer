@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="pos">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/build/output/backend/pos.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

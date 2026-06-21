@@ -1,6 +1,6 @@
 {
   "name": "ad-smartpos",
-  "version": "1.2.5",
+  "version": "1.0.0",
   "description": "AD SmartPOS - Point of Sale System",
   "main": "src/main.js",
   "homepage": "./",

@@ -128,12 +128,12 @@ function New-RandomPassword {
 }
 
 function New-JwtSecret {
-    param([int]$ByteCount = 48)
-    $bytes = New-Object byte[] $ByteCount
+    param([int]$ByteCount = 64)
     $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    $bytes = New-Object byte[] $ByteCount
     $rng.GetBytes($bytes)
-    $b64 = [Convert]::ToBase64String($bytes)
-    return $b64.Replace('+', '-').Replace('/', '_').TrimEnd('=')
+    return -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
 }
 
 function New-AdminPassword {
