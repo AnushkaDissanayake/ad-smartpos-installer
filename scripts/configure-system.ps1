@@ -133,6 +133,7 @@ function Set-FirewallRules {
             Name        = 'AD SmartPOS Backend'
             DisplayName = 'AD SmartPOS Backend'
             Port        = 27182
+            Protocol    = 'TCP'
             Description = 'AD-SmartPOS Spring Boot backend API'
             LocalSubnet = $false
         },
@@ -140,6 +141,7 @@ function Set-FirewallRules {
             Name        = 'AD SmartPOS DB Local'
             DisplayName = 'AD SmartPOS DB Local'
             Port        = 5432
+            Protocol    = 'TCP'
             Description = 'AD-SmartPOS PostgreSQL (local subnet only)'
             LocalSubnet = $true
         },
@@ -147,7 +149,24 @@ function Set-FirewallRules {
             Name        = 'AD SmartPOS Barcode Relay'
             DisplayName = 'AD SmartPOS Barcode Relay'
             Port        = 27183
+            Protocol    = 'TCP'
             Description = 'AD-SmartPOS barcode relay service'
+            LocalSubnet = $false
+        },
+        @{
+            Name        = 'AD SmartPOS Auto-Discovery'
+            DisplayName = 'AD SmartPOS Auto-Discovery'
+            Port        = 27188
+            Protocol    = 'UDP'
+            Description = 'AD-SmartPOS mobile auto-discovery service'
+            LocalSubnet = $false
+        },
+        @{
+            Name        = 'AD SmartPOS mDNS Resolution'
+            DisplayName = 'AD SmartPOS mDNS Resolution'
+            Port        = 5353
+            Protocol    = 'UDP'
+            Description = 'AD-SmartPOS mDNS service'
             LocalSubnet = $false
         }
     )
@@ -165,7 +184,7 @@ function Set-FirewallRules {
             DisplayName = $r.DisplayName
             Description = $r.Description
             Direction   = 'Inbound'
-            Protocol    = 'TCP'
+            Protocol    = $r.Protocol
             LocalPort   = $r.Port
             Action      = 'Allow'
             Enabled     = 'True'
